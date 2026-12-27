@@ -25,7 +25,7 @@
 - **界面美观**：GUI 基于 tkwebui 构建，而非纯 Tkinter，外观与交互体验更好。
 - **Shared Hook 封装**：同一地址的多个 Hook 合并为一份物理 Hook。
 - **winmem 内存封装**：特征码搜索、内存读写与可回滚补丁。
-- **通用 native 宿主**：`python_bootstrap.dll` 只负责加载 CPython 并执行 `payload/runtime.py`，不感知具体目标程序。
+- **通用 native 宿主**：`python_bootstrap.dll` 只负责加载 CPython 并执行 `payload/runtime.py`。
 - **诊断清晰**：载荷异常经本地桥接回传完整 traceback 并在 GUI 弹出。
 
 ## 演示功能
