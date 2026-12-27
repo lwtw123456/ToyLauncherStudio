@@ -51,6 +51,7 @@ ToyLauncherStudio/
 ├─ native/                     C++ 源码：python_bootstrap、safetyhook_c
 ├─ payload/
 │  ├─ runtime.py               目标进程内通用运行时（ctx）
+│  ├─ main_thread.py           目标窗口线程任务调度
 │  ├─ safetyhook_c.py          共享 Hook 与 cffi Hook 封装
 │  └─ features/                插桩功能模块（演示功能在此）
 ├─ third_party/safetyhook/     safetyhook + Zydis
@@ -79,6 +80,10 @@ def setup(ctx):
         return on_call.original(self_ptr)
 
     ctx.bind_toggle("my_toggle", on_call)
+
+
+# 需要目标窗口线程执行时：
+value = ctx.run_on_main_thread(lambda: ...)
 ```
 
 ## 第三方库

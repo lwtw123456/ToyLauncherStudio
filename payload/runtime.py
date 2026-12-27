@@ -16,6 +16,7 @@ for _p in (HERE, CORE):
 
 from host import capability, config
 from host.bridge import StateClient
+from payload import main_thread
 from win.winffi import ffi
 
 _KEEPALIVE = []
@@ -247,6 +248,11 @@ class RuntimeContext:
         self._resolved[sig] = addr
         return addr
 
+    def run_on_main_thread(self, task, timeout_ms=2000):
+        """把任务投递到目标窗口线程同步执行并返回结果。"""
+        main_thread.start()
+        return main_thread.run(task, timeout_ms)
+
     def add_state_listener(self, listener):
         self._state_listeners.append(listener)
 
@@ -297,6 +303,7 @@ def run():
     _KEEPALIVE.append(ctx)
     error = ""
     try:
+        main_thread.start()
         registry = capability.load_features(config.FEATURES_DIR)
         for _name, module in registry.modules:
             setup = getattr(module, "setup", None)

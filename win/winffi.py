@@ -35,6 +35,23 @@ typedef struct {
     void *Buffer;
 } UNICODE_STRING;
 
+typedef struct {
+    int left;
+    int top;
+    int right;
+    int bottom;
+} RECT;
+
+typedef struct {
+    HWND hwnd;
+    UINT message;
+    WPARAM wParam;
+    LPARAM lParam;
+    DWORD time;
+    int pt_x;
+    int pt_y;
+} MSG;
+
 typedef union ShXmm {
     unsigned char u8[16];
     unsigned short u16[8];
@@ -73,7 +90,10 @@ typedef struct ShError {
 } ShError;
 
 HANDLE GetCurrentProcess(void);
+DWORD GetCurrentThreadId(void);
+DWORD GetCurrentProcessId(void);
 DWORD GetLastError(void);
+void SetLastError(DWORD dwErrCode);
 HMODULE GetModuleHandleW(const wchar_t *lpModuleName);
 size_t VirtualQuery(const void *lpAddress, MEMORY_BASIC_INFORMATION *lpBuffer, size_t dwLength);
 BOOL VirtualProtect(void *lpAddress, size_t dwSize, DWORD flNewProtect, DWORD *lpflOldProtect);
@@ -95,6 +115,26 @@ HWND GetWindow(HWND hWnd, UINT uCmd);
 int GetWindowTextW(HWND hWnd, wchar_t *lpString, int nMaxCount);
 LRESULT SendMessageTimeoutW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam,
                             UINT fuFlags, UINT uTimeout, ULONG_PTR *lpdwResult);
+BOOL IsWindow(HWND hWnd);
+HWND GetAncestor(HWND hWnd, UINT gaFlags);
+BOOL GetClientRect(HWND hWnd, RECT *lpRect);
+long long GetWindowLongPtrW(HWND hWnd, int nIndex);
+long long SetWindowLongPtrW(HWND hWnd, int nIndex, long long dwNewLong);
+BOOL SetPropW(HWND hWnd, const wchar_t *lpString, void *hData);
+void *GetPropW(HWND hWnd, const wchar_t *lpString);
+BOOL RemovePropW(HWND hWnd, const wchar_t *lpString);
+LRESULT CallWindowProcW(void *lpPrevWndFunc, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+LRESULT DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+UINT RegisterWindowMessageW(const wchar_t *lpString);
+BOOL PostMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+BOOL PostThreadMessageW(DWORD idThread, UINT Msg, WPARAM wParam, LPARAM lParam);
+BOOL PeekMessageW(MSG *lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg);
+int GetMessageW(MSG *lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax);
+BOOL TranslateMessage(const MSG *lpMsg);
+LRESULT DispatchMessageW(const MSG *lpMsg);
+void *SetWinEventHook(DWORD eventMin, DWORD eventMax, HMODULE hmodWinEventProc,
+                      void *pfnWinEventProc, DWORD idProcess, DWORD idThread, DWORD dwFlags);
+BOOL UnhookWinEvent(void *hWinEventHook);
 
 void *NtUserSetWinEventHook(DWORD eventMin, DWORD eventMax, HMODULE hmodWinEventProc,
                             void *pName, void *pfnWinEventProc, DWORD idProcess,
