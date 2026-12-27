@@ -7,7 +7,8 @@ ORDER = 30
 def register(registry):
     registry.add_feature(
         "allow_out_of_bounds", "允许出圈", group="功能", section="移动",
-        hint="勾选后角色可以离开常规移动范围", short_label="允许出圈")
+        hint="勾选后角色可以离开常规移动范围", short_label="允许出圈",
+        hotkey="Ctrl+F7")
 
 
 def summary(state):

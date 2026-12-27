@@ -26,7 +26,7 @@ watermark_go = 0
 def register(registry):
     registry.add_feature(
         "hide_uid", "隐藏 UID", group="功能", section="UID",
-        hint="隐藏水印与个人资料页 UID", short_label="隐藏UID")
+        hint="隐藏水印与个人资料页 UID", short_label="隐藏UID", hotkey="Ctrl+F6")
     registry.add_feature(
         "spoof_uid", "伪装 UID", group="功能", section="UID",
         hint="把显示的 UID 替换为指定文本", short_label="伪装UID")

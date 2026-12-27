@@ -34,7 +34,11 @@ class CapabilityRow(ttk.Frame):
         self._updating = False
         self._value = value
         self.columnconfigure(0, weight=1)
-        ttk.Label(self, text=cap.label, style="Strong.TLabel").grid(row=0, column=0, sticky="w")
+        title = ttk.Frame(self)
+        title.grid(row=0, column=0, sticky="w")
+        ttk.Label(title, text=cap.label, style="Strong.TLabel").pack(side="left")
+        if cap.hotkey:
+            ui.Badge(title, text=cap.hotkey, kind="Neutral").pack(side="left", padx=(8, 0))
         self.control = ttk.Frame(self)
         self.control.grid(row=0, column=1, sticky="e", padx=(16, 0))
         self._build_control()

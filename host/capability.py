@@ -45,6 +45,7 @@ class Capability:
     confirm_title: str = ""
     confirm_message: str = ""
     danger: bool = False
+    hotkey: str = ""
 
 
 def _normalize_options(options):
@@ -93,11 +94,11 @@ class CapabilityRegistry:
         self._by_id[cap.id] = cap
 
     def add_feature(self, cap_id, label, *, group="功能", section="", hint="",
-                    short_label="", default=False):
+                    short_label="", default=False, hotkey=""):
         self._add(Capability(
             id=cap_id, kind=KIND_FEATURE, value_type="bool", label=label,
             group=group, section=section, hint=hint, short_label=short_label,
-            default=bool(default)))
+            default=bool(default), hotkey=str(hotkey or "")))
 
     def add_value(self, cap_id, value_type, label, *, default=None, options=None,
                   group="功能", section="", hint="", minimum=None, maximum=None, step=None):
@@ -123,12 +124,13 @@ class CapabilityRegistry:
                        group=group, section=section, hint=hint)
 
     def add_action(self, cap_id, label, *, group="功能", section="", hint="",
-                   short_label="", confirm_title="", confirm_message="", danger=False):
+                   short_label="", confirm_title="", confirm_message="", danger=False,
+                   hotkey=""):
         self._add(Capability(
             id=cap_id, kind=KIND_ACTION, value_type="", label=label,
             group=group, section=section, hint=hint, short_label=short_label,
             confirm_title=confirm_title, confirm_message=confirm_message,
-            danger=bool(danger)))
+            danger=bool(danger), hotkey=str(hotkey or "")))
 
     def grouped(self):
         groups = []

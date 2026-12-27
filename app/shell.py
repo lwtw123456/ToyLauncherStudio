@@ -49,7 +49,8 @@ class LauncherWindow:
 
     def _configure_root(self):
         self.root.title("ToyLauncher")
-        self.root.geometry("1040x680")
+        width, height, x, y = ui.initial_window_bounds(self.root, 1040, 680)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
         self.root.minsize(920, 600)
         self.root.configure(bg=ui.PALETTE["bg"])
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -83,9 +84,7 @@ class LauncherWindow:
         self.inject_btn = ttk.Button(
             toolbar, text="注入", style="Primary.TButton", command=self._on_inject, takefocus=False
         )
-        self.inject_btn.pack(side="right", padx=(8, 0))
-        self.phase_badge = ui.Badge(toolbar, text="未连接", kind="Neutral")
-        self.phase_badge.pack(side="right", padx=(6, 4))
+        self.inject_btn.pack(side="right")
         widgets.divider(self.main).pack(side="top", fill="x")
         self.page_host = ttk.Frame(self.main)
         self.page_host.pack(fill="both", expand=True)
@@ -160,18 +159,17 @@ class LauncherWindow:
 
     def _render_phase(self, phase):
         if phase == "attached":
-            text, color, kind = "已连接", theme.SUCCESS, "Success"
+            text, color = "已连接", theme.SUCCESS
             self.inject_btn.configure(text="已注入", state="disabled")
             enabled = True
         elif phase == "injecting":
-            text, color, kind = "注入中", theme.INFO, "Info"
+            text, color = "注入中", theme.INFO
             self.inject_btn.configure(text="注入中", state="disabled")
             enabled = False
         else:
-            text, color, kind = "未连接", theme.NEUTRAL, "Neutral"
+            text, color = "未连接", theme.NEUTRAL
             self.inject_btn.configure(text="注入", state="normal")
             enabled = False
-        self.phase_badge.configure(text=text, style=f"{kind}.Badge.TLabel")
         self.card_phase.set_value(text, color)
         self.target_card.set_status(text, color)
         for card in self._section_cards.values():

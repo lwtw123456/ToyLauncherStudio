@@ -109,6 +109,8 @@ HANDLE OpenEventW(DWORD dwDesiredAccess, BOOL bInheritHandle, const wchar_t *lpN
 DWORD WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds);
 
 BOOL EnumWindows(BOOL (*lpEnumFunc)(HWND, LPARAM), LPARAM lParam);
+HWND GetForegroundWindow(void);
+short GetAsyncKeyState(int vKey);
 DWORD GetWindowThreadProcessId(HWND hWnd, DWORD *lpdwProcessId);
 BOOL IsWindowVisible(HWND hWnd);
 HWND GetWindow(HWND hWnd, UINT uCmd);

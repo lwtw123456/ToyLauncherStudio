@@ -1,11 +1,13 @@
 """注入控制器：注入流程与通用能力状态管理，不感知任何具体功能。"""
 from __future__ import annotations
 
+import os
 import threading
 import traceback
 
 from . import capability, config, protocol
 from .bridge import StateServer
+from .hotkeys import HotkeyManager
 from win import swh_inject
 
 
@@ -28,11 +30,22 @@ class InjectController:
         self._lock = threading.Lock()
         self._ready_event = threading.Event()
         self._ready_result = None
+        self._target_pid = 0
         self.server = StateServer(
             on_ready=self._on_ready,
             on_message=self._on_message,
             on_disconnect=self._on_disconnect,
             host=host, port=port, key_file=key_file)
+        self.hotkeys = None
+        bindings = [(cap.id, cap.hotkey) for cap in self.registry.items if cap.hotkey]
+        if bindings:
+            try:
+                self.hotkeys = HotkeyManager(
+                    bindings, self._hotkey_active, self._dispatch_hotkey)
+                self.hotkeys.start()
+            except Exception:
+                self.server.close()
+                raise
         for name, exc in self.registry.load_errors:
             text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
             if not exc.__traceback__:
@@ -87,6 +100,30 @@ class InjectController:
         self._emit_phase("idle")
         self._emit_state()
         self._status("连接已断开", "error")
+
+    def _hotkey_active(self, foreground_pid: int) -> bool:
+        if not foreground_pid:
+            return False
+        with self._lock:
+            if self._closed:
+                return False
+            if foreground_pid == os.getpid():
+                return True
+            return bool(self.connected and foreground_pid == self._target_pid)
+
+    def _dispatch_hotkey(self, cap_id: str):
+        cap = self.registry.get(cap_id)
+        if cap is None:
+            return
+        with self._lock:
+            if self._closed:
+                return
+            connected = self.connected
+            active = bool(self.state.get(cap_id))
+        if cap.kind == capability.KIND_FEATURE:
+            self.set_value(cap_id, not active)
+        elif cap.kind == capability.KIND_ACTION and connected:
+            self.run_action(cap_id)
 
     def _push(self, prefix: str) -> bool:
         with self._lock:
@@ -183,6 +220,7 @@ class InjectController:
             if result is not None and result.get("ok"):
                 with self._lock:
                     self.connected = True
+                    self._target_pid = pid
                     connected = True
                 self._emit_phase("attached")
                 if self._push("已注入"):
@@ -202,4 +240,6 @@ class InjectController:
 
     def close(self):
         self._closed = True
+        if self.hotkeys is not None:
+            self.hotkeys.stop()
         self.server.close()
