@@ -394,14 +394,21 @@ class _InlineSharedState(_SharedStateBase):
                 index += 1
                 continue
             next_index = index + 1
+            next_called = False
+            next_result = None
 
             def next_fn(*next_args, _index=next_index):
-                return self._invoke(entries, _index, next_args)
+                nonlocal next_called, next_result
+                next_result = self._invoke(entries, _index, next_args)
+                next_called = True
+                return next_result
 
             try:
                 result = sub.handler(next_fn, *args)
             except Exception as exc:
                 self._record_fault(hub, sub, exc)
+                if next_called:
+                    return next_result
                 index += 1
                 continue
             sub.faults = 0
