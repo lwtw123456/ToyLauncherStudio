@@ -257,13 +257,14 @@ fn = ffi.cast("void (*)(int)", addr)
 
 ```python
 from win.winmem import (
-    PatchError, module_base, find, scan,
+    PatchError, module_base, find, scan, pattern, Pattern,
     is_readable, read_bytes, write_bytes, patch,
 )
 ```
 
 ```python
 module_base(name=None) -> int
+pattern(sig) -> Pattern
 find(sig, module=None, executable_only=False) -> int | None
 scan(sig, module=None, executable_only=False) -> list[int]
 is_readable(address, size) -> bool
@@ -275,16 +276,44 @@ patch(address, replacement, *, enable=True) -> _Patch
 | 接口 | 说明 |
 | --- | --- |
 | `module_base(name)` | 返回已加载模块基址；`None` 为主模块；未找到返回 `0` |
-| `find(sig, ...)` | 返回地址升序的首个命中地址；未命中返回 `None` |
-| `scan(sig, ...)` | 返回全部命中地址，升序去重 |
+| `pattern(sig)` | 创建不可变的 `Pattern` 解析链，可链式追加步骤并重复使用 |
+| `find(sig, ...)` | 返回地址升序的首个命中地址；`Pattern` 会返回首个完整通过解析链的地址；未命中返回 `None` |
+| `scan(sig, ...)` | 返回全部命中地址（`Pattern` 返回解析后的地址），升序去重 |
 | `is_readable(address, size)` | 地址范围是否可安全读取 |
 | `read_bytes(address, size)` | 读取内存；失败抛出 `PatchError` |
 | `write_bytes(address, data)` | 写入内存并处理页保护与指令缓存；返回是否成功 |
 | `patch(address, replacement, *, enable=True)` | 创建可启停、可还原的补丁对象 |
 
-- `sig` 支持空格分隔或连续 hex 字符串，以及 bytes；字符串支持 `?`/`??` 与 `4?` 半字节通配。
+- `sig` 支持空格分隔或连续 hex 字符串、bytes，以及 `Pattern`；字符串支持 `?`/`??` 与 `4?` 半字节通配。
 - `module` 支持模块名或模块基址；`None` 扫描全部可读区域。
 - `replacement` 支持 bytes-like 或空格分隔的 hex 字符串。
+
+`Pattern` 链式步骤（任一环节读取失败或返回 `0`/`None`，跳过当前匹配继续找下一个）：
+
+| 方法 | 说明 |
+| --- | --- |
+| `offset(delta)` | 当前地址加有符号偏移 `delta` |
+| `follow()` | 从当前地址读 `int32` 相对位移，解析为 RIP 相对目标地址（`address + 4 + rel`） |
+| `deref()` | 从当前地址读一个 64 位指针，读到 `0` 视为失败 |
+| `follow_jmp()` | 沿 `EB` / `E9` / `FF 25` 跳转链继续解析，最多 64 跳 |
+| `function_start()` | 通过 `RtlLookupFunctionEntry` 返回当前地址所在函数起始地址 |
+| `cmp(value, size=4)` | 校验当前地址字节；整数按小端 `size` 字节（1/2/4/8），也可直接传 bytes；校验成功后地址不变 |
+| `strcmp(text)` | 从当前地址读 RIP 相对位移并校验目标处的 NUL 结尾 UTF-8 字符串；成功后地址不变 |
+| `wcscmp(text)` | 从当前地址读 RIP 相对位移并校验目标处的 UTF-16LE 宽字符串；成功后地址不变 |
+| `push_addr()` / `pop_addr()` | 保存 / 恢复当前解析地址 |
+| `then(fn)` | 追加自定义 Python 步骤：`fn(address)` 返回新地址，或返回 `0`/`None` 表示失败 |
+
+```python
+sig = (
+    pattern("48 8B 05 ? ? ? ? 48 85 C0")
+    .offset(3)
+    .follow()
+    .deref()
+)
+addr = find(sig, module="YuanShen.exe", executable_only=True)
+```
+
+`Pattern` 不可变，每次链式调用都会返回新对象，可放在 `SIG` 表中复用；需要任意自定义解析逻辑时用 `then(fn)` 接入 Python 函数。
 
 补丁对象：
 

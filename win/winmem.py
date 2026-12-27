@@ -1,30 +1,7 @@
-r"""winmem - Windows 进程内内存底层能力（cffi ABI，64 位）
+r"""winmem - 本进程内存读写、补丁与特征码定位（cffi ABI，64 位）。
 
-公开接口：
-    module_base(name=None)                    模块基址；None 为当前进程主模块
-    find(sig, module=None, executable_only=False)  找第一个特征码命中地址
-    scan(sig, module=None, executable_only=False)  找全部命中地址
-    is_readable(address, size)                地址范围是否可读
-    read_bytes(address, size)                 读内存字节
-    write_bytes(address, data)                写内存字节
-    patch(address, data, *, enable=True)      创建可启停/回滚的补丁对象
-    PatchError                                操作失败异常
-
-特征码支持空格分隔或连续 hex，`?`/`??` 与半字节通配（如 `4?`）。
-补丁数据支持 bytes、bytearray、memoryview 或 "90 90" 这类 hex 字符串
-（hex token 允许 `+5` / `-0` 简写）。
-
-用法::
-
-    from win.winmem import find, patch
-
-    addr = find("48 8B 05 ? ? ? ? 48 85 C0", module="YuanShen.exe", executable_only=True)
-    p = patch(addr, "90 90")            # 默认立即生效
-    p.disable()                         # 还原
-    p.enable()                          # 再打上
-
-    with patch(addr, b"\x90\x90"):      # 离开自动还原
-        ...
+特征码支持 `?`/`??`/半字节通配；Pattern 支持 offset、follow、deref、
+follow_jmp、function_start、cmp、strcmp、wcscmp、push_addr/pop_addr/then。
 """
 
 from __future__ import annotations
@@ -35,6 +12,8 @@ import threading
 from .winffi import ffi
 
 __all__ = [
+    "Pattern",
+    "pattern",
     "module_base",
     "find",
     "scan",
@@ -262,25 +241,256 @@ def _read_chunks(base, size, length):
         off += max(1, n - (length - 1))
 
 
+def _follow_relative(address: int) -> int | None:
+    data = _read_bytes(address, 4)
+    if data is None:
+        return None
+    target = address + 4 + int.from_bytes(data, "little", signed=True)
+    return target if 0 < target <= _MAX_ADDRESS else None
+
+
+def _deref_pointer(address: int) -> int | None:
+    data = _read_bytes(address, 8)
+    if data is None:
+        return None
+    target = int.from_bytes(data, "little")
+    return target if 0 < target <= _MAX_ADDRESS else None
+
+
+def _follow_jmp_chain(address: int) -> int | None:
+    pointer = address
+    for _ in range(64):
+        if pointer <= 0 or pointer > _MAX_ADDRESS:
+            return None
+        opcode = _read_bytes(pointer, 1)
+        if opcode is None:
+            return None
+        if opcode[0] == 0xEB:
+            rel = _read_bytes(pointer + 1, 1)
+            if rel is None:
+                return None
+            pointer += 2 + int.from_bytes(rel, "little", signed=True)
+        elif opcode[0] == 0xE9:
+            rel = _read_bytes(pointer + 1, 4)
+            if rel is None:
+                return None
+            pointer += 5 + int.from_bytes(rel, "little", signed=True)
+        elif opcode[0] == 0xFF:
+            second = _read_bytes(pointer + 1, 1)
+            if second is None:
+                return None
+            if second[0] != 0x25:
+                break
+            rel = _read_bytes(pointer + 2, 4)
+            if rel is None:
+                return None
+            slot = pointer + 6 + int.from_bytes(rel, "little", signed=True)
+            target = _deref_pointer(slot)
+            if target is None:
+                return None
+            pointer = target
+        else:
+            break
+    return pointer if 0 < pointer <= _MAX_ADDRESS else None
+
+
+def _function_start(address: int) -> int | None:
+    if address <= 0 or address > _MAX_ADDRESS:
+        return None
+    image_base = ffi.new("ULONG_PTR *")
+    entry = _k32.RtlLookupFunctionEntry(address, image_base, ffi.NULL)
+    if not entry:
+        return None
+    target = int(image_base[0]) + int(entry.BeginAddress)
+    return target if 0 < target <= _MAX_ADDRESS else None
+
+
+def _valid_address(value) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        target = value
+    else:
+        try:
+            target = _ptr_int(value)
+        except (TypeError, ValueError):
+            return None
+    return target if 0 < target <= _MAX_ADDRESS else None
+
+
+def _apply_steps(address: int, steps) -> int | None:
+    stack = []
+    for step in steps:
+        address = _valid_address(step(address, stack))
+        if address is None:
+            return None
+    return address
+
+
+def _string_step(raw: bytes, wide: bool):
+    needle = raw + (b"\x00\x00" if wide else b"\x00")
+
+    def check(address: int, _stack):
+        target = _follow_relative(address)
+        if target is None:
+            return None
+        return address if _read_bytes(target, len(needle)) == needle else None
+
+    return check
+
+
+def _bytes_step(raw: bytes):
+    def check(address: int, _stack):
+        return address if _read_bytes(address, len(raw)) == raw else None
+
+    return check
+
+
+def _push_address(address: int, stack: list):
+    stack.append(address)
+    return address
+
+
+def _pop_address(_address: int, stack: list):
+    return stack.pop() if stack else None
+
+
+class Pattern:
+    """不可变的特征码与地址解析链；每次链式调用返回新对象，可安全复用。"""
+
+    __slots__ = ("_source", "_rx", "_length", "_steps")
+
+    def __init__(self, sig) -> None:
+        self._source = sig
+        self._rx, self._length = _compile_sig(sig)
+        self._steps = ()
+
+    def __repr__(self) -> str:
+        label = self._source if isinstance(self._source, str) else bytes(self._source).hex(" ")
+        return f"Pattern({label!r}, steps={len(self._steps)})"
+
+    def _with(self, step) -> "Pattern":
+        clone = object.__new__(Pattern)
+        clone._source = self._source
+        clone._rx = self._rx
+        clone._length = self._length
+        clone._steps = self._steps + (step,)
+        return clone
+
+    def offset(self, delta: int) -> "Pattern":
+        """当前地址加上有符号偏移 delta。"""
+        delta = int(delta)
+
+        def apply(address: int, _stack):
+            target = address + delta
+            return target if 0 < target <= _MAX_ADDRESS else None
+
+        return self._with(apply)
+
+    def follow(self) -> "Pattern":
+        """从当前地址读取 int32 相对位移，解析为 RIP 相对目标地址。"""
+        return self._with(lambda address, _stack: _follow_relative(address))
+
+    def deref(self) -> "Pattern":
+        """把当前地址当作指针读出一层（64 位），读到 0 视为失败。"""
+        return self._with(lambda address, _stack: _deref_pointer(address))
+
+    def follow_jmp(self) -> "Pattern":
+        """沿 EB/E9/FF25 跳转链继续解析，最多 64 跳。"""
+        return self._with(lambda address, _stack: _follow_jmp_chain(address))
+
+    def function_start(self) -> "Pattern":
+        """通过 RtlLookupFunctionEntry 定位当前地址所在函数的起始地址。"""
+        return self._with(lambda address, _stack: _function_start(address))
+
+    def cmp(self, value, size: int = 4) -> "Pattern":
+        """校验当前地址处的字节等于 value（整数按小端 size 字节，或直接给 bytes）。"""
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            raw = bytes(value)
+            if not raw:
+                raise ValueError("cmp bytes 不能为空")
+        elif isinstance(value, int) and not isinstance(value, bool):
+            if size not in (1, 2, 4, 8):
+                raise ValueError("cmp size 必须是 1/2/4/8")
+            raw = (value & ((1 << (size * 8)) - 1)).to_bytes(size, "little")
+        else:
+            raise TypeError("cmp value 必须是 int 或 bytes-like")
+        return self._with(_bytes_step(raw))
+
+    def strcmp(self, text) -> "Pattern":
+        """校验当前地址处的 RIP 相对位移所指向的 ASCII/UTF-8 字符串以 NUL 结尾等于 text。"""
+        if isinstance(text, str):
+            raw = text.encode("utf-8")
+        elif isinstance(text, (bytes, bytearray, memoryview)):
+            raw = bytes(text)
+        else:
+            raise TypeError("strcmp text 必须是 str 或 bytes-like")
+        return self._with(_string_step(raw, False))
+
+    def wcscmp(self, text) -> "Pattern":
+        """校验当前地址处的 RIP 相对位移所指向的 UTF-16LE 宽字符串等于 text。"""
+        if isinstance(text, str):
+            raw = text.encode("utf-16-le")
+        elif isinstance(text, (bytes, bytearray, memoryview)):
+            raw = bytes(text)
+        else:
+            raise TypeError("wcscmp text 必须是 str 或 bytes-like")
+        if len(raw) % 2:
+            raise ValueError("wcscmp 宽字符串字节长度必须是偶数")
+        return self._with(_string_step(raw, True))
+
+    def push_addr(self) -> "Pattern":
+        """把当前解析地址压入本次扫描的地址栈。"""
+        return self._with(_push_address)
+
+    def pop_addr(self) -> "Pattern":
+        """从本次扫描的地址栈弹出地址并恢复为当前地址。"""
+        return self._with(_pop_address)
+
+    def then(self, step) -> "Pattern":
+        """追加自定义 Python 解析步骤：step(address) 返回新地址或 0/None 表示失败。"""
+        if not callable(step):
+            raise TypeError("then step 必须是可调用对象")
+
+        def apply(address: int, _stack):
+            return step(address)
+
+        return self._with(apply)
+
+
+def pattern(sig) -> Pattern:
+    """创建特征码解析链。"""
+    return Pattern(sig)
+
+
+def _coerce_pattern(sig) -> Pattern:
+    return sig if isinstance(sig, Pattern) else Pattern(sig)
+
+
 def scan(sig, module=None, executable_only=False) -> list[int]:
-    """扫描进程内存（或指定模块），返回全部命中地址（升序、去重）。"""
-    rx, length = sig if isinstance(sig, tuple) else _compile_sig(sig)
+    """扫描进程内存（或指定模块），返回全部解析后的命中地址（升序、去重）。"""
+    pat = _coerce_pattern(sig)
     hits = set()
     for base, size in _iter_regions(module, executable_only):
-        for off, buf in _read_chunks(base, size, length):
-            for pos in _finditer_overlap(rx, buf):
-                hits.add(base + off + pos)
+        for off, buf in _read_chunks(base, size, pat._length):
+            for pos in _finditer_overlap(pat._rx, buf):
+                raw = base + off + pos
+                resolved = _apply_steps(raw, pat._steps) if pat._steps else raw
+                if resolved is not None:
+                    hits.add(resolved)
     return sorted(hits)
 
 
 def find(sig, module=None, executable_only=False) -> int | None:
-    """返回第一个命中的绝对地址（按地址升序），没有返回 None。"""
-    rx, length = sig if isinstance(sig, tuple) else _compile_sig(sig)
+    """返回第一个完整通过解析链的绝对地址（按地址升序），没有返回 None。"""
+    pat = _coerce_pattern(sig)
     for base, size in _iter_regions(module, executable_only):
-        for off, buf in _read_chunks(base, size, length):
-            m = rx.search(buf)
-            if m:
-                return base + off + m.start()
+        for off, buf in _read_chunks(base, size, pat._length):
+            for pos in _finditer_overlap(pat._rx, buf):
+                raw = base + off + pos
+                resolved = _apply_steps(raw, pat._steps) if pat._steps else raw
+                if resolved is not None:
+                    return resolved
     return None
 
 

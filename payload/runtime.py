@@ -357,8 +357,9 @@ class RuntimeContext:
         if not addr:
             base = winmem.module_base(self.module)
             global_hit = winmem.find(sig, executable_only=True) or 0
+            label = sig if isinstance(sig, (str, bytes)) else str(sig)
             raise RuntimeError(
-                f"特征码未命中: {sig[:36]}... "
+                f"特征码未命中: {label[:36]}... "
                 f"(module={self.module!r}, base={base:#x}, global_hit={global_hit:#x})")
         self._resolved[sig] = addr
         return addr

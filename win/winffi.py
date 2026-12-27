@@ -84,6 +84,12 @@ typedef struct ShContext {
     size_t rip;
 } ShContext;
 
+typedef struct {
+    DWORD BeginAddress;
+    DWORD EndAddress;
+    DWORD UnwindInfoAddress;
+} RUNTIME_FUNCTION;
+
 typedef struct ShError {
     int code;
     size_t ip;
@@ -102,6 +108,7 @@ BOOL WriteProcessMemory(HANDLE hProcess, void *lpBaseAddress, const void *lpBuff
 size_t VirtualQuery(const void *lpAddress, MEMORY_BASIC_INFORMATION *lpBuffer, size_t dwLength);
 BOOL VirtualProtect(void *lpAddress, size_t dwSize, DWORD flNewProtect, DWORD *lpflOldProtect);
 BOOL FlushInstructionCache(HANDLE hProcess, const void *lpBaseAddress, size_t dwSize);
+RUNTIME_FUNCTION *RtlLookupFunctionEntry(ULONG_PTR ControlPc, ULONG_PTR *ImageBase, void *HistoryTable);
 
 HANDLE OpenProcess(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwProcessId);
 BOOL CloseHandle(HANDLE hObject);
