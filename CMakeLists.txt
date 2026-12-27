@@ -41,5 +41,5 @@ target_compile_definitions(safetyhook_c PRIVATE SH_BUILD_DLL)
 target_compile_options(safetyhook_c PRIVATE /O2 /EHsc /utf-8 /W3 /std:c++latest)
 target_link_libraries(safetyhook_c PRIVATE safetyhook)
 
-add_library(python_bootstrap SHARED native/python_bootstrap.cpp)
+add_library(python_bootstrap SHARED native/python_bootstrap.cpp native/native_av.cpp)
 target_compile_options(python_bootstrap PRIVATE /O2 /EHsc /utf-8 /W3 /std:c++latest)

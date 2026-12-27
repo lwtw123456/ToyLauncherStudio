@@ -30,7 +30,7 @@ class AlreadyLoadedError(RuntimeError):
 
 
 class BootPayloadError(RuntimeError):
-    """目标进程中的 boot 在运行入口脚本前启动失败。"""
+    """目标进程中的 boot 或载荷初始化失败。"""
 
 
 def _ptr_int(value):
@@ -159,7 +159,7 @@ def _read_boot_error(status_path: Path) -> str:
 
 
 def inject(pid: int, boot_dll, ready_event_fmt: str, loaded_event_fmt: str | None = None):
-    """对 pid 做一次 SWH 注入；检查已有载荷和 boot 失败状态后执行注入。"""
+    """对 pid 做一次 SWH 注入；检查已有载荷和初始化失败状态后执行注入。"""
     boot_path = Path(boot_dll)
     status_path = boot_status_path(boot_path, pid)
     if loaded_event_fmt and payload_loaded(pid, loaded_event_fmt):
@@ -174,7 +174,7 @@ def inject(pid: int, boot_dll, ready_event_fmt: str, loaded_event_fmt: str | Non
             pass
     swh_inject(pid, boot_path, ready_event_fmt)
     if status_path.exists():
-        raise BootPayloadError(f"boot 初始化失败: {_read_boot_error(status_path)}")
+        raise BootPayloadError(f"载荷初始化失败: {_read_boot_error(status_path)}")
     return {"name": boot_path.name}
 
 

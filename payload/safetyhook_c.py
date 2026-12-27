@@ -2,7 +2,7 @@
 
 SharedInlineHook 采用中间件链，订阅者签名 handler(next, *args) -> result；
 SharedMidHook 支持多个订阅者依次修改上下文。物理钩子在首个订阅者激活时
-创建并启用，最后一个订阅者正常关闭时停用；异常按订阅者隔离并自动熔断。
+创建并启用，最后一个订阅者正常关闭时停用并释放地址；异常按订阅者隔离并自动熔断。
 熔断发生在钩子回调内，先做逻辑停用，物理钩子留到后续正常停用或重新激活时回收。
 
 用法:
@@ -273,8 +273,10 @@ class Subscriber:
         return self.enable() if active else self.disable()
 
     def close(self):
-        self.disable()
-        self.hub._remove_subscriber(self)
+        try:
+            self.disable()
+        finally:
+            self.hub._remove_subscriber(self)
         return self
 
 
@@ -305,9 +307,32 @@ class _HubBase:
             self._subscribers = self._subscribers + (sub,)
         return sub
 
+    def close(self):
+        with self._lock:
+            subscribers = self._subscribers
+        for sub in subscribers:
+            sub.close()
+        with self._lock:
+            if not self._subscribers:
+                self._release_state_locked()
+
+    def _release_state_locked(self):
+        state = self._state
+        if state is None:
+            return
+        with _address_lock:
+            state.remove_hub(self)
+            self._state = None
+            if not state.hubs:
+                if self._state_map.get(state.address) is state:
+                    self._state_map.pop(state.address)
+                state.close_hook()
+
     def _remove_subscriber(self, sub):
         with self._lock:
             self._subscribers = tuple(x for x in self._subscribers if x is not sub)
+            if not self._subscribers:
+                self._release_state_locked()
 
     @property
     def subscribers(self):
@@ -375,6 +400,15 @@ class _SharedStateBase:
         hubs.sort(key=lambda item: item._order)
         self.hubs = tuple(hubs)
 
+    def remove_hub(self, hub):
+        self.hubs = tuple(item for item in self.hubs if item is not hub)
+
+    def close_hook(self):
+        hook = self.hook
+        if hook is not None:
+            self.hook = None
+            hook.remove()
+
     def _entries(self):
         entries = []
         for hub in self.hubs:
@@ -426,6 +460,10 @@ class _InlineSharedState(_SharedStateBase):
                 self.hook.disable()
             except Exception as exc:
                 raise SharedHookError(f"{label}: 停用 inline 钩子失败: {exc}") from exc
+
+    def close_hook(self):
+        super().close_hook()
+        self.original = None
 
     def dispatch(self, args):
         return self._invoke(self._entries(), 0, args)
@@ -496,6 +534,8 @@ class _MidSharedState(_SharedStateBase):
 class SharedInlineHook(_HubBase):
     """共享 inline 钩子 Hub；target 可为地址或延迟解析地址的函数，signature 为 C 函数指针声明。"""
 
+    _state_map = _inline_states
+
     def __init__(self, name, target, signature):
         super().__init__(name, target)
         self.signature = signature
@@ -525,6 +565,8 @@ class SharedInlineHook(_HubBase):
 
 class SharedMidHook(_HubBase):
     """共享 mid 钩子 Hub；target 可为地址或延迟解析地址的函数。"""
+
+    _state_map = _mid_states
 
     def __init__(self, name, target):
         super().__init__(name, target)

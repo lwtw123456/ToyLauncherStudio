@@ -12,6 +12,8 @@
 
 #include <windows.h>
 
+#include "native_av.h"
+
 #include <cwchar>
 #include <iterator>
 #include <string>
@@ -169,6 +171,9 @@ DWORD WINAPI Boot(LPVOID) {
     const std::wstring dll_dir = DirOfModule(g_self_module);
     const std::wstring status_path = module_path + L".status." + std::to_wstring(pid);
     const std::wstring root_dir = ParentDir(dll_dir);
+    const std::wstring native_av_path = root_dir + L"\\native_av.txt";
+    NativeAvInstall(native_av_path.c_str(),
+                    reinterpret_cast<uintptr_t>(::GetModuleHandleW(nullptr)));
     auto fail_boot = [&](const std::wstring& message) -> DWORD {
         ::CloseHandle(booting);
         FailBoot(status_path, message);

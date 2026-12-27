@@ -424,6 +424,12 @@ def _format_traceback(where, exc):
     return text
 
 
+def _write_boot_status(error):
+    path = f"{config.BOOT_DLL}.status.{os.getpid()}"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(error)
+
+
 def _send_failure(client, error):
     try:
         client.send_result(False, error)
@@ -434,16 +440,18 @@ def _send_failure(client, error):
             client.close()
         except OSError:
             pass
+    _write_boot_status(error)
 
 
 def _fail_before_client(errors, error):
     try:
         client = StateClient(lambda state: None, lambda action_id: None)
-        for text in errors[:5]:
-            client.send_error(text)
-        _send_failure(client, error)
     except OSError:
-        pass
+        _write_boot_status(error)
+        return
+    for text in errors[:5]:
+        client.send_error(text)
+    _send_failure(client, error)
 
 
 def run():
@@ -483,7 +491,8 @@ def run():
     try:
         client = StateClient(ctx.on_state, ctx.on_action)
         ctx.attach_client(client)
-    except OSError:
+    except OSError as exc:
+        _write_boot_status(f"连接主机桥接失败: {type(exc).__name__}: {exc}")
         return
     try:
         ctx.finish_setup()
@@ -503,11 +512,12 @@ def run():
     try:
         client.send_result(True, "")
         client.start()
-    except (OSError, EOFError, ValueError):
+    except (OSError, EOFError, ValueError) as exc:
         try:
             client.close()
         except OSError:
             pass
+        _write_boot_status(f"发送初始化结果失败: {type(exc).__name__}: {exc}")
 
 
 run()

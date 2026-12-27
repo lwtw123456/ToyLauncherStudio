@@ -11,6 +11,7 @@ __pycache__/
 # Runtime generated
 .bridge.json
 .status.*
+native_av.txt
 
 # IDE / OS
 .vscode/

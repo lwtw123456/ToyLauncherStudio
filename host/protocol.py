@@ -13,21 +13,31 @@ def version_ok(msg):
     return isinstance(msg, dict) and msg.get("protocol") == PROTOCOL_VERSION
 
 
-def ready_message(ok, error=""):
-    return {
+def pid_ok(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def ready_message(ok, error="", pid=None):
+    msg = {
         "event": EVENT_READY,
         "protocol": PROTOCOL_VERSION,
         "ok": bool(ok),
         "error": str(error or ""),
     }
+    if pid is not None:
+        msg["pid"] = int(pid)
+    return msg
 
 
-def attached_message(state):
-    return {
+def attached_message(state, pid=None):
+    msg = {
         "event": EVENT_ATTACHED,
         "protocol": PROTOCOL_VERSION,
         "state": dict(state or {}),
     }
+    if pid is not None:
+        msg["pid"] = int(pid)
+    return msg
 
 
 def state_message(state):

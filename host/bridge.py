@@ -64,10 +64,20 @@ class StateServer:
                     f"协议版本不匹配：需要 {protocol.PROTOCOL_VERSION}，收到 {msg.get('protocol')!r}"))
             return False
         if event == protocol.EVENT_READY:
+            pid = msg.get("pid")
+            if not protocol.pid_ok(pid):
+                if self.on_ready:
+                    self.on_ready({"ok": False, "error": "协议错误：ready 缺少有效 PID", "pid": None})
+                return False
             if self.on_ready:
-                self.on_ready({"ok": bool(msg.get("ok")), "error": str(msg.get("error") or "")})
+                self.on_ready({
+                    "ok": bool(msg.get("ok")),
+                    "error": str(msg.get("error") or ""),
+                    "pid": pid,
+                })
         elif self.on_message:
-            self.on_message(msg)
+            if self.on_message(msg) is False:
+                return False
         return True
 
     def _accept(self):
@@ -165,6 +175,7 @@ class StateClient:
     def __init__(self, on_state, on_action=None):
         self.on_state = on_state
         self.on_action = on_action
+        self._pid = os.getpid()
         self._send_lock = threading.Lock()
         self._last_state = {}
         host, port, authkey = _read_endpoint()
@@ -187,7 +198,7 @@ class StateClient:
                 pass
 
     def send_result(self, ok: bool, error: str = ""):
-        self._send(protocol.ready_message(ok, error))
+        self._send(protocol.ready_message(ok, error, self._pid))
 
     def send_error(self, text: str):
         try:
@@ -207,7 +218,7 @@ class StateClient:
             except (OSError, AuthenticationError):
                 continue
             try:
-                conn.send(protocol.attached_message(self._last_state))
+                conn.send(protocol.attached_message(self._last_state, self._pid))
             except (OSError, EOFError, ValueError):
                 try:
                     conn.close()

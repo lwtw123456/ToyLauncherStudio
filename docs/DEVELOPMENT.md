@@ -187,6 +187,7 @@ sub.is_active
 ```
 
 - 同一地址可被多个功能共享；首个订阅者激活时创建并启用物理 Hook，最后一个活跃订阅者通过 `disable()`/`close()` 停用时停用物理 Hook。
+- 同一 Hub 的全部订阅者 `close()` 后释放地址占用；仅 `disable()` 未 `close()` 时保留占用。`hub.close()` 关闭全部订阅者并释放占用。
 - 订阅异常被隔离，不向目标线程传播；连续 3 次异常后该订阅者自动停用。
 - 同地址混用 inline 与 mid 共享 Hook 抛出 `HookConflictError`；同地址 inline 签名不一致抛出 `SharedHookError`。
 

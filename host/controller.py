@@ -78,15 +78,27 @@ class InjectController:
     def _on_message(self, msg):
         event = msg.get("event")
         if event == protocol.EVENT_ATTACHED:
-            state = self.registry.normalize_state(msg.get("state"))
+            pid = msg.get("pid")
+            if not protocol.pid_ok(pid):
+                self._status("连接被拒绝：attached 缺少有效 PID", "error")
+                return False
             with self._lock:
-                self.state = state
-                self.connected = True
+                rejected = self._target_pid if self._target_pid and self._target_pid != pid else 0
+                if not rejected:
+                    self._target_pid = pid
+                    self.state = self.registry.normalize_state(msg.get("state"))
+                    self.connected = True
+            if rejected:
+                self._status(
+                    f"连接被拒绝：对端 PID 不匹配（期望 {rejected}，收到 {pid}）", "error")
+                return False
             self._emit_phase("attached")
             self._emit_state()
             self._push("已连接")
-        elif event == protocol.EVENT_ERROR:
+            return True
+        if event == protocol.EVENT_ERROR:
             self._emit({"event": "error", "text": str(msg.get("text") or "")})
+        return True
 
     def _on_disconnect(self):
         with self._lock:
@@ -97,7 +109,18 @@ class InjectController:
         self._reset_ready()
         self._emit_phase("idle")
         self._emit_state()
-        self._status("连接已断开", "error")
+        if os.path.exists(config.NATIVE_AV_FILE):
+            self._status(
+                f"目标进程已退出：检测到 native AV（详情已保存到 {config.NATIVE_AV_FILE}）",
+                "error")
+        else:
+            self._status("连接已断开", "error")
+
+    def _clear_native_av(self):
+        try:
+            os.remove(config.NATIVE_AV_FILE)
+        except OSError:
+            pass
 
     def _hotkey_active(self, foreground_pid: int) -> bool:
         if not foreground_pid:
@@ -201,6 +224,7 @@ class InjectController:
                 return
             self._status(f"PID {pid} · 注入中", "neutral")
             self._reset_ready()
+            self._clear_native_av()
             try:
                 module = swh_inject.inject(
                     pid, config.BOOT_DLL, config.READY_EVENT_FMT, config.LOADED_EVENT_FMT)
@@ -214,6 +238,11 @@ class InjectController:
             with self._lock:
                 result = self._ready_result
             if result is not None and result.get("ok"):
+                if result.get("pid") != pid:
+                    self._status(
+                        f"初始化失败: 对端 PID 不匹配（期望 {pid}，收到 {result.get('pid')!r}）",
+                        "error")
+                    return
                 with self._lock:
                     self.connected = True
                     self._target_pid = pid
