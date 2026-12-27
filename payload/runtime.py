@@ -347,22 +347,24 @@ class RuntimeContext:
         self.keep(*handles)
         self.add_state_listener(sync)
 
-    def resolve(self, sig):
-        """在当前目标模块中定位并缓存特征码地址。"""
-        cached = self._resolved.get(sig)
+    def resolve(self, sig, module=None):
+        """在目标模块或指定模块中定位并缓存特征码地址。"""
+        target_module = self.module if module is None else module
+        key = (sig, target_module)
+        cached = self._resolved.get(key)
         if cached:
             return cached
         from win import winmem
-        addr = winmem.find(sig, module=self.module, executable_only=True)
-        if not addr:
-            base = winmem.module_base(self.module)
-            global_hit = winmem.find(sig, executable_only=True) or 0
-            label = sig if isinstance(sig, (str, bytes)) else str(sig)
-            raise RuntimeError(
-                f"特征码未命中: {label[:36]}... "
-                f"(module={self.module!r}, base={base:#x}, global_hit={global_hit:#x})")
-        self._resolved[sig] = addr
-        return addr
+        addr = winmem.find(sig, module=target_module, executable_only=True)
+        if addr:
+            self._resolved[key] = addr
+            return addr
+        base = target_module if isinstance(target_module, int) else winmem.module_base(target_module)
+        global_hit = winmem.find(sig, executable_only=True) or 0
+        label = sig if isinstance(sig, (str, bytes)) else str(sig)
+        raise RuntimeError(
+            f"特征码未命中: {label[:36]}... "
+            f"(module={target_module!r}, base={base:#x}, global_hit={global_hit:#x})")
 
     def run_on_main_thread(self, task, timeout_ms=2000):
         """把任务投递到目标窗口线程同步执行并返回结果。"""

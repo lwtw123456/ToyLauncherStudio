@@ -81,7 +81,7 @@ SIG = {
     .push_addr()
     .offset(51)
     .follow()
-    .offset(0x53)
+    .offset(83)
     .strcmp("GameObjects can not be made active when they are being destroyed.")
     .pop_addr(),
     "allow_out_of_bounds": winmem.pattern(

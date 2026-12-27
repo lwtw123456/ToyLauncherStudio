@@ -51,7 +51,7 @@ _WRITABLE_PROTECTIONS = frozenset((
     PAGE_READWRITE, PAGE_WRITECOPY, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
 ))
 _HEX = frozenset("0123456789ABCDEF")
-_CHUNK = 1 << 16
+_CHUNK = 1 << 20
 _MAX_ADDRESS = 0xFFFFFFFFFFFFFFFF
 
 if ffi.sizeof("void *") != 8:
@@ -186,15 +186,56 @@ def _parse_pattern(sig: str) -> list[str]:
     return out
 
 
-def _compile_sig(sig):
-    if isinstance(sig, (bytes, bytearray, memoryview)):
-        pat = bytes(sig)
-        if not pat:
-            raise ValueError("特征码为空")
-        return re.compile(re.escape(pat), re.DOTALL), len(pat)
-    if not isinstance(sig, str):
-        raise TypeError("sig 必须是 str 或 bytes")
-    toks = _parse_pattern(sig)
+class _Matcher:
+    __slots__ = ("length", "anchor", "anchor_off", "checks", "nibbles", "regex")
+
+    def __init__(self, length, anchor=b"", anchor_off=0, checks=(), nibbles=(), regex=None):
+        self.length = length
+        self.anchor = anchor
+        self.anchor_off = anchor_off
+        self.checks = checks
+        self.nibbles = nibbles
+        self.regex = regex
+
+    def finditer(self, buf):
+        rx = self.regex
+        if rx is not None:
+            yield from _finditer_overlap(rx, buf)
+            return
+        anchor = self.anchor
+        anchor_off = self.anchor_off
+        length = self.length
+        checks = self.checks
+        nibbles = self.nibbles
+        find = buf.find
+        size = len(buf)
+        start = 0
+        while True:
+            pos = find(anchor, start)
+            if pos < 0:
+                return
+            start = pos + 1
+            offset = pos - anchor_off
+            if offset < 0 or offset + length > size:
+                continue
+            ok = True
+            for check_off, data in checks:
+                if not buf.startswith(data, offset + check_off):
+                    ok = False
+                    break
+            if not ok:
+                continue
+            if nibbles:
+                for nib_off, mask, value in nibbles:
+                    if (buf[offset + nib_off] & mask) != value:
+                        ok = False
+                        break
+                if not ok:
+                    continue
+            yield offset
+
+
+def _compile_regex(toks):
     parts = []
     for t in toks:
         if t == "??":
@@ -203,7 +244,56 @@ def _compile_sig(sig):
             parts.append(re.escape(bytes([int(t, 16)])))
         else:
             parts.append(_nibble_class(t))
-    return re.compile(b"".join(parts), re.DOTALL), len(toks)
+    return re.compile(b"".join(parts), re.DOTALL)
+
+
+def _compile_sig(sig):
+    if isinstance(sig, (bytes, bytearray, memoryview)):
+        pat = bytes(sig)
+        if not pat:
+            raise ValueError("特征码为空")
+        return _Matcher(len(pat), pat)
+    if not isinstance(sig, str):
+        raise TypeError("sig 必须是 str 或 bytes")
+    toks = _parse_pattern(sig)
+    runs = []
+    nibbles = []
+    run_start = None
+    run_bytes = []
+    for index, token in enumerate(toks):
+        if "?" not in token:
+            if run_start is None:
+                run_start = index
+                run_bytes = []
+            run_bytes.append(int(token, 16))
+        else:
+            if run_start is not None:
+                runs.append((run_start, bytes(run_bytes)))
+                run_start = None
+            if token != "??":
+                hi, lo = token
+                mask = 0xFF
+                value = 0
+                if hi == "?":
+                    mask &= 0x0F
+                else:
+                    value |= int(hi, 16) << 4
+                if lo == "?":
+                    mask &= 0xF0
+                else:
+                    value |= int(lo, 16)
+                nibbles.append((index, mask, value))
+    if run_start is not None:
+        runs.append((run_start, bytes(run_bytes)))
+    if runs:
+        best = max(range(len(runs)), key=lambda index: len(runs[index][1]))
+        anchor_off, anchor = runs[best]
+        if not nibbles and len(runs) == 1 and len(anchor) == len(toks):
+            return _Matcher(len(toks), anchor, anchor_off)
+        if len(anchor) >= 3:
+            checks = tuple(runs[index] for index in range(len(runs)) if index != best)
+            return _Matcher(len(toks), anchor, anchor_off, checks, tuple(nibbles))
+    return _Matcher(len(toks), regex=_compile_regex(toks))
 
 
 def _finditer_overlap(rx, buf):
@@ -228,14 +318,20 @@ def _rpm_read(address: int, size: int) -> bytes | None:
 def _read_chunks(base, size, length):
     """按块读取并留 overlap 防跨块漏；读取失败则跳过该块。"""
     chunk = max(_CHUNK, length)
+    capacity = min(chunk, max(1, size))
+    buf = bytearray(capacity)
+    view = ffi.from_buffer("unsigned char[]", buf)
+    dst = ffi.cast("void *", view)
+    read = ffi.new("size_t *")
     off = 0
     while off < size:
         n = min(chunk, size - off)
-        buf = _rpm_read(base + off, n)
-        if buf is None:
+        ok = _k32.ReadProcessMemory(
+            _k32.GetCurrentProcess(), ffi.cast("const void *", base + off), dst, n, read)
+        if not ok or read[0] != n:
             off += n
             continue
-        yield off, buf
+        yield off, buf if n == capacity else buf[:n]
         if off + n >= size:
             break
         off += max(1, n - (length - 1))
@@ -358,11 +454,12 @@ def _pop_address(_address: int, stack: list):
 class Pattern:
     """不可变的特征码与地址解析链；每次链式调用返回新对象，可安全复用。"""
 
-    __slots__ = ("_source", "_rx", "_length", "_steps")
+    __slots__ = ("_source", "_matcher", "_length", "_steps")
 
     def __init__(self, sig) -> None:
         self._source = sig
-        self._rx, self._length = _compile_sig(sig)
+        self._matcher = _compile_sig(sig)
+        self._length = self._matcher.length
         self._steps = ()
 
     def __repr__(self) -> str:
@@ -372,7 +469,7 @@ class Pattern:
     def _with(self, step) -> "Pattern":
         clone = object.__new__(Pattern)
         clone._source = self._source
-        clone._rx = self._rx
+        clone._matcher = self._matcher
         clone._length = self._length
         clone._steps = self._steps + (step,)
         return clone
@@ -473,7 +570,7 @@ def scan(sig, module=None, executable_only=False) -> list[int]:
     hits = set()
     for base, size in _iter_regions(module, executable_only):
         for off, buf in _read_chunks(base, size, pat._length):
-            for pos in _finditer_overlap(pat._rx, buf):
+            for pos in pat._matcher.finditer(buf):
                 raw = base + off + pos
                 resolved = _apply_steps(raw, pat._steps) if pat._steps else raw
                 if resolved is not None:
@@ -486,7 +583,7 @@ def find(sig, module=None, executable_only=False) -> int | None:
     pat = _coerce_pattern(sig)
     for base, size in _iter_regions(module, executable_only):
         for off, buf in _read_chunks(base, size, pat._length):
-            for pos in _finditer_overlap(pat._rx, buf):
+            for pos in pat._matcher.finditer(buf):
                 raw = base + off + pos
                 resolved = _apply_steps(raw, pat._steps) if pat._steps else raw
                 if resolved is not None:

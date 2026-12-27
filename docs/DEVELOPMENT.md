@@ -90,7 +90,7 @@ ctx.state                  # dict: 当前完整状态
 ### 状态与特征码
 
 ```python
-ctx.resolve(sig) -> int
+ctx.resolve(sig, module=None) -> int
 ctx.add_state_listener(listener) -> None
 ctx.register_action(action_id, handler) -> None
 ctx.report_error(where, exc) -> None
@@ -98,7 +98,7 @@ ctx.report_error(where, exc) -> None
 
 | 接口 | 说明 |
 | --- | --- |
-| `resolve(sig)` | 在目标模块可执行区域查找特征码并缓存；未命中抛出 `RuntimeError` |
+| `resolve(sig, module=None)` | 在目标模块或指定模块的可执行区域查找特征码并缓存；`module` 支持模块名或 `HMODULE`，默认 `self.module`；未命中抛出 `RuntimeError` |
 | `add_state_listener(listener)` | 状态更新后调用无参 `listener()`；异常上报到 `state_listener` |
 | `register_action(action_id, handler)` | 注册动作处理器 `handler(ctx)`，响应 `add_action` 注册的动作 |
 | `report_error(where, exc)` | 将完整 traceback 经桥接回传到 GUI |
