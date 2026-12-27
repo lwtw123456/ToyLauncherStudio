@@ -25,10 +25,10 @@
 - **完整的 Python 生态**：cffi、标准库及第三方包直接可用，内存读写、结构体解析、协议分析都能就地实现。
 - **体积友好**：GUI 与游戏内都跑在 `.runtime` 里的同一个解释器上，打包体积更紧凑。
 - **界面美观**：GUI 基于 tkwebui 构建，而非纯 Tkinter，外观与交互体验更好。
-- **Shared Hook 封装**：同一地址的 inline / Mid Hook 由 `SharedInlineHook` / `SharedMidHook` 按地址合并为一份物理 Hook。
-- **winmem 内存封装**：`find` / `scan` 特征码、`module_base`、自动处理页保护与指令缓存的读写、`patch` 可回滚补丁。
+- **Shared Hook 封装**：同一地址的多个 Hook 合并为一份物理 Hook。
+- **winmem 内存封装**：特征码搜索、内存读写与可回滚补丁。
 - **通用 native 宿主**：`python_bootstrap.dll` 只负责加载 CPython 并执行 `payload/runtime.py`，不感知具体游戏。
-- **注入与诊断**：通过 `SetWinEventHook(INCONTEXT)` 注入，无需外部注入器；载荷异常经本地桥接回传完整 traceback 并在 GUI 弹出。
+- **诊断清晰**：载荷异常经本地桥接回传完整 traceback 并在 GUI 弹出。
 
 ## 演示功能
 
@@ -54,8 +54,7 @@ ToyLauncherStudio/
 │  ├─ safetyhook_c.py          共享 Hook 与 cffi Hook 封装
 │  └─ features/                mod 功能模块（演示功能在此）
 ├─ third_party/safetyhook/     safetyhook + Zydis
-├─ CMakeLists.txt / build.bat  native 构建与打包脚本
-└─ bin/                        编译产物（由 CMake 生成）
+└─ CMakeLists.txt / build.bat  native 构建与打包脚本
 ```
 
 ## 写一个功能
