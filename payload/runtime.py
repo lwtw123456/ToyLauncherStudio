@@ -22,6 +22,18 @@ from win.winffi import ffi
 _KEEPALIVE = []
 
 
+class _FeatureScope:
+    """单功能初始化作用域：记录该功能创建的资源、监听器与动作，失败时回滚。"""
+
+    def __init__(self, name):
+        self.name = name
+        self.resources = []
+        self.listeners = []
+        self.actions = []
+        self.failed = False
+        self.error = None
+
+
 def _default_return(cdecl):
     """按函数指针声明返回安全的零值，用于 Hook 异常兜底。"""
     try:
@@ -58,19 +70,72 @@ class RuntimeContext:
         self._setup_finished = False
         self._pending_enable = []
         self._pending_ids = set()
+        self._scope = None
+        self._scopes = []
 
     def keep(self, *hooks):
         for hook in hooks:
             if not any(item is hook for item in self.hooks):
                 self.hooks.append(hook)
+                self._record_resource(hook)
         return hooks[0] if len(hooks) == 1 else hooks
+
+    def _record_resource(self, handle):
+        scope = self._scope
+        if scope is None:
+            return
+        if not any(item is handle for item in scope.resources):
+            scope.resources.append(handle)
+
+    def _begin_scope(self, name):
+        scope = _FeatureScope(name)
+        self._scopes.append(scope)
+        self._scope = scope
+        return scope
+
+    def _end_scope(self, scope):
+        if self._scope is scope:
+            self._scope = None
+
+    def _rollback_scope(self, scope):
+        scope.failed = True
+        self._pending_enable = [item for item in self._pending_enable if item[4] is not scope]
+        self._pending_ids = {item[0] for item in self._pending_enable}
+        for listener in reversed(scope.listeners):
+            for index, item in enumerate(self._state_listeners):
+                if item is listener:
+                    del self._state_listeners[index]
+                    break
+        for action_id, handler, had_prev, prev in reversed(scope.actions):
+            if self._actions.get(action_id) is handler:
+                if had_prev:
+                    self._actions[action_id] = prev
+                else:
+                    self._actions.pop(action_id, None)
+        for handle in reversed(scope.resources):
+            try:
+                close = getattr(handle, "close", None)
+                if callable(close):
+                    close()
+                    continue
+                remove = getattr(handle, "remove", None)
+                if callable(remove):
+                    remove()
+                    continue
+                disable = getattr(handle, "disable", None)
+                if callable(disable):
+                    disable()
+            except Exception as exc:
+                self.report_error(f"cleanup:{scope.name}", exc)
+        owned = {id(handle) for handle in scope.resources}
+        self.hooks[:] = [item for item in self.hooks if id(item) not in owned]
 
     def _defer_enable(self, handle, enable, disable):
         key = id(handle)
         if key in self._pending_ids:
             return
         self._pending_ids.add(key)
-        self._pending_enable.append((key, handle, enable, disable))
+        self._pending_enable.append((key, handle, enable, disable, self._scope))
 
     def _cancel_deferred(self, handle):
         key = id(handle)
@@ -107,15 +172,44 @@ class RuntimeContext:
         return handle
 
     def finish_setup(self):
-        """在全部功能 setup 完成后统一启用延迟的 Hook 与订阅。"""
+        """按功能作用域启用延迟的 Hook 与订阅，单个功能失败时回滚该功能。"""
         if self._setup_finished:
             return
         self._setup_finished = True
         pending, self._pending_enable = self._pending_enable, []
         self._pending_ids.clear()
+        grouped = {}
+        loose = []
+        for item in pending:
+            scope = item[4]
+            if scope is None:
+                loose.append(item)
+            else:
+                grouped.setdefault(id(scope), []).append(item)
+        for scope in self._scopes:
+            entries = grouped.pop(id(scope), [])
+            if scope.failed:
+                continue
+            activated = []
+            try:
+                for _key, _handle, enable, disable, _scope in entries:
+                    enable()
+                    activated.append(disable)
+            except Exception as exc:
+                for disable in reversed(activated):
+                    try:
+                        disable()
+                    except Exception as inner:
+                        self.report_error(f"cleanup:{scope.name}", inner)
+                scope.error = exc
+                self.report_error(f"activate:{scope.name}", exc)
+                self._rollback_scope(scope)
+        leftover = list(loose)
+        for entries in grouped.values():
+            leftover.extend(entries)
         activated = []
         try:
-            for _key, _handle, enable, disable in pending:
+            for _key, _handle, enable, disable, _scope in leftover:
                 enable()
                 activated.append(disable)
         except Exception:
@@ -211,20 +305,22 @@ class RuntimeContext:
         return sub
 
     def bind_toggle(self, key, *handles):
-        """把状态键绑定到一组 Hook/订阅的启停，随状态变化同步并隔离上报异常。"""
-        desired = [False]
+        """把状态键绑定到一组 Hook/订阅的启停，按 handle 记录生效状态并允许重试。"""
+        applied = [None] * len(handles)
 
         def sync():
             active = bool(self.state.get(key))
-            if desired[0] == active:
-                return
-            desired[0] = active
-            for handle in handles:
+            for index, handle in enumerate(handles):
+                if applied[index] == active:
+                    continue
                 try:
                     handle.enable() if active else handle.disable()
                 except Exception as exc:
+                    applied[index] = None
                     name = getattr(handle, "name", None) or getattr(handle, "__name__", key)
                     self.report_error(f"hook:{name}", exc)
+                else:
+                    applied[index] = active
 
         self.keep(*handles)
         self.add_state_listener(sync)
@@ -255,8 +351,15 @@ class RuntimeContext:
 
     def add_state_listener(self, listener):
         self._state_listeners.append(listener)
+        scope = self._scope
+        if scope is not None:
+            scope.listeners.append(listener)
 
     def register_action(self, action_id, handler):
+        scope = self._scope
+        if scope is not None:
+            scope.actions.append((
+                action_id, handler, action_id in self._actions, self._actions.get(action_id)))
         self._actions[action_id] = handler
 
     def on_action(self, action_id):
@@ -285,9 +388,7 @@ class RuntimeContext:
 
     def report_error(self, where, exc):
         """把原始完整 traceback 经桥接回传给 GUI，保留文件名、行号和调用栈。"""
-        text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-        if not exc.__traceback__:
-            text = f"[{where}]\n{text}"
+        text = _format_traceback(where, exc)
         now = time.monotonic()
         if text == self._last_error and now - self._last_error_time < 5.0:
             return
@@ -298,31 +399,74 @@ class RuntimeContext:
             self._pending_errors.append(text)
 
 
+def _format_traceback(where, exc):
+    text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    if not exc.__traceback__:
+        text = f"[{where}]\n{text}"
+    return text
+
+
+def _send_failure(client, error):
+    try:
+        client.send_result(False, error)
+    except (OSError, EOFError, ValueError):
+        pass
+    finally:
+        try:
+            client.close()
+        except OSError:
+            pass
+
+
+def _fail_before_client(errors, error):
+    try:
+        client = StateClient(lambda state: None, lambda action_id: None)
+        for text in errors[:5]:
+            client.send_error(text)
+        _send_failure(client, error)
+    except OSError:
+        pass
+
+
 def run():
-    ctx = RuntimeContext(config.TARGET)
-    _KEEPALIVE.append(ctx)
-    error = ""
     try:
         main_thread.start()
         registry = capability.load_features(config.FEATURES_DIR)
-        for _name, module in registry.modules:
-            setup = getattr(module, "setup", None)
-            if callable(setup):
-                setup(ctx)
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
-        ctx.report_error("setup", exc)
-    if error:
-        try:
-            client = StateClient(ctx.on_state, ctx.on_action)
-            ctx.attach_client(client)
-            try:
-                client.send_result(False, error)
-            finally:
-                client.close()
-        except OSError:
-            pass
+        _fail_before_client([_format_traceback("setup", exc)], error)
         return
+    target = getattr(registry, "target", None)
+    if target is None:
+        exc = ValueError("功能目录缺少有效的目标声明")
+        _fail_before_client([_format_traceback("target", exc)], str(exc))
+        return
+    ctx = RuntimeContext(target)
+    _KEEPALIVE.append(ctx)
+    load_errors = getattr(registry, "load_errors", ())
+    for name, exc in load_errors:
+        ctx.report_error(f"load:{name}", exc)
+    scopes = []
+    first_error = None
+    for name, module in registry.modules:
+        scope = ctx._begin_scope(name)
+        scopes.append(scope)
+        setup = getattr(module, "setup", None)
+        try:
+            if callable(setup):
+                setup(ctx)
+        except Exception as exc:
+            if first_error is None:
+                first_error = f"{type(exc).__name__}: {exc}"
+            scope.error = exc
+            ctx._end_scope(scope)
+            ctx.report_error(f"setup:{name}", exc)
+            ctx._rollback_scope(scope)
+        else:
+            ctx._end_scope(scope)
+    if first_error is None and load_errors:
+        _name, exc = load_errors[0]
+        first_error = f"{type(exc).__name__}: {exc}"
     try:
         client = StateClient(ctx.on_state, ctx.on_action)
         ctx.attach_client(client)
@@ -333,15 +477,15 @@ def run():
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
         ctx.report_error("activate", exc)
-        try:
-            client.send_result(False, error)
-        except (OSError, EOFError, ValueError):
-            pass
-        finally:
-            try:
-                client.close()
-            except OSError:
-                pass
+        _send_failure(client, error)
+        return
+    for scope in scopes:
+        if scope.failed and first_error is None and scope.error is not None:
+            first_error = f"{type(scope.error).__name__}: {scope.error}"
+    attempted = len(load_errors) + len(scopes)
+    succeeded = sum(1 for scope in scopes if not scope.failed)
+    if attempted and succeeded == 0:
+        _send_failure(client, first_error or "所有功能初始化失败")
         return
     try:
         client.send_result(True, "")

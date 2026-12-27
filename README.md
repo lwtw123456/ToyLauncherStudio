@@ -36,7 +36,7 @@
 - **隐藏 / 伪装 UID**：修改界面文本，演示 Unity 对象与字符串读取。
 - **允许出圈**：用 MidHook 修改浮点寄存器，演示寄存器级 Hook。
 
-当前适配国服 7.3 版本，部分特征码来自芙芙启动器。以后如果有空的话，可以继续维护。
+当前适配国服 7.3 版本，部分特征码来自芙芙启动器。以后如果有空的话，可以继续维护。目标进程名与窗口标题声明在 `payload/features/_target.py`，切换游戏只需修改 `payload/features`。
 
 ## 构建
 
@@ -60,7 +60,7 @@ native 构建需要 Windows x64、MSVC 与 CMake 3.20+。执行：
 | --- | --- |
 | `main.py` | GUI 入口 |
 | `app/` | tkwebui 界面与主题 |
-| `host/` | 注入控制器、能力注册表、桥接与目标配置 |
+| `host/` | 注入控制器、能力注册表、桥接与协议 |
 | `win/` | Win32/cffi 封装、`winmem` 与 SWH 注入 |
 | `payload/` | 目标进程内运行时、主线程调度、Hook 与功能模块 |
 | `native/` | `python_bootstrap`、`safetyhook_c` 原生源码 |

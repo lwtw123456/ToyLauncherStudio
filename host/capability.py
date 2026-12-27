@@ -22,6 +22,12 @@ VALUE_TYPES = ("int", "float", "string", "select")
 
 
 @dataclass
+class TargetSpec:
+    exe_name: str
+    window_title: str
+
+
+@dataclass
 class Capability:
     id: str
     kind: str
@@ -66,10 +72,12 @@ def _normalize_options(options):
 
 
 class CapabilityRegistry:
-    def __init__(self):
+    def __init__(self, target=None):
         self._items = []
         self._by_id = {}
         self.modules = []
+        self.load_errors = []
+        self.target = target
 
     @property
     def items(self):
@@ -218,6 +226,17 @@ def _load_module(path):
     return importlib.import_module(f"payload.features.{path.stem}")
 
 
+def _load_target():
+    module = importlib.import_module("payload.features._target")
+    exe_name = getattr(module, "EXE_NAME", None)
+    window_title = getattr(module, "WINDOW_TITLE", None)
+    if not isinstance(exe_name, str) or not exe_name.strip():
+        raise ValueError("目标声明缺少 EXE_NAME")
+    if not isinstance(window_title, str) or not window_title.strip():
+        raise ValueError("目标声明缺少 WINDOW_TITLE")
+    return TargetSpec(exe_name.strip(), window_title.strip())
+
+
 def load_features(directory):
     directory = os.path.abspath(os.fspath(directory))
     if not os.path.isdir(directory):
@@ -225,18 +244,37 @@ def load_features(directory):
     core_dir = os.path.dirname(os.path.dirname(directory))
     if core_dir not in sys.path:
         sys.path.insert(0, core_dir)
+    target = _load_target()
     entries = []
+    load_errors = []
     for path in sorted(Path(directory).glob("*.py")):
         if path.name.startswith("_"):
             continue
-        module = _load_module(path)
-        entries.append((getattr(module, "ORDER", 100), path.name, module))
+        try:
+            module = _load_module(path)
+            order = getattr(module, "ORDER", 100)
+        except Exception as exc:
+            load_errors.append((path.name, exc))
+            continue
+        entries.append((order, path.name, module))
     entries.sort(key=lambda item: (item[0], item[1]))
-    registry = CapabilityRegistry()
+    registry = CapabilityRegistry(target=target)
+    registry.load_errors = load_errors
     for _order, name, module in entries:
-        register = getattr(module, "register", None)
-        if not callable(register):
-            raise AttributeError(f"功能模块缺少 register(registry): {name}")
-        register(registry)
+        temp = CapabilityRegistry()
+        try:
+            register = getattr(module, "register", None)
+            if not callable(register):
+                raise AttributeError(f"功能模块缺少 register(registry): {name}")
+            register(temp)
+            existing = set(registry._by_id)
+            for cap in temp._items:
+                if cap.id in existing:
+                    raise ValueError(f"重复的能力 id: {cap.id}")
+        except Exception as exc:
+            load_errors.append((name, exc))
+            continue
+        for cap in temp._items:
+            registry._add(cap)
         registry.modules.append((name, module))
     return registry

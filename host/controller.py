@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import traceback
 
 from . import capability, config, protocol
 from .bridge import StateServer
@@ -11,11 +12,15 @@ from win import swh_inject
 class InjectController:
     """GUI 无关的控制器：通过 on_event 输出 phase / state / status / error 事件。"""
 
-    def __init__(self, on_event=None, target=config.TARGET, host=config.BRIDGE_HOST,
+    def __init__(self, on_event=None, target=None, host=config.BRIDGE_HOST,
                  port=config.BRIDGE_PORT, key_file=config.BRIDGE_KEY_FILE):
         self.on_event = on_event
-        self.target = target
         self.registry = capability.load_features(config.FEATURES_DIR)
+        if target is None:
+            target = self.registry.target
+        if target is None:
+            raise ValueError("功能目录缺少有效的目标声明")
+        self.target = target
         self.state = self.registry.default_state()
         self.connected = False
         self._injecting = False
@@ -28,6 +33,11 @@ class InjectController:
             on_message=self._on_message,
             on_disconnect=self._on_disconnect,
             host=host, port=port, key_file=key_file)
+        for name, exc in self.registry.load_errors:
+            text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            if not exc.__traceback__:
+                text = f"[load:{name}]\n{text}"
+            self._emit({"event": "error", "text": text})
 
     def _emit(self, event: dict):
         if self.on_event is not None and not self._closed:

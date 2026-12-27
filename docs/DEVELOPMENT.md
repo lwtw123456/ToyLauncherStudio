@@ -1,5 +1,17 @@
 # ToyLauncherStudio 功能开发 API
 
+## 目标声明
+
+路径：`payload/features/_target.py`。
+
+```python
+EXE_NAME = "YuanShen.exe"
+WINDOW_TITLE = "原神"
+```
+
+- 切换游戏只需修改 `payload/features` 中的目标声明与功能模块。
+- `EXE_NAME` 同时作为目标模块名；两项都必需且不能为空。
+
 ## 功能模块
 
 路径：`payload/features/<name>.py`。
@@ -17,6 +29,7 @@ def validate(state: dict) -> str | None: ...
 - 文件名不以下划线开头；模块按 `(ORDER, 文件名)` 升序加载。
 - `summary(state)` 返回非空文本时拼入状态摘要；`validate(state)` 返回非空字符串时拒绝该状态。
 - 所有模块的 `setup(ctx)` 完成后，再统一激活 setup 期间延迟的 Hook/订阅开关。
+- 单个模块加载或初始化失败时上报完整 traceback，并回滚该模块创建的 Hook、订阅、状态监听器与动作；其他模块继续初始化。
 
 ## 注册能力
 
@@ -68,6 +81,8 @@ ctx.target                 # TargetSpec: exe_name, window_title
 ctx.module                 # 目标模块名 target.exe_name
 ctx.state                  # dict: 当前完整状态
 ```
+
+`ctx.target` 由 `payload/features/_target.py` 生成。
 
 ### 状态与特征码
 
@@ -177,7 +192,7 @@ sub.is_active
 ctx.bind_toggle(key, *handles) -> None
 ```
 
-将 `ctx.state[key]` 绑定到一组 Hook/订阅对象的启停；状态变化时调用每个 handle 的 `enable()` 或 `disable()`，异常上报到 `hook:<名称>`。
+将 `ctx.state[key]` 绑定到一组 Hook/订阅对象的启停；状态变化时调用每个 handle 的 `enable()` 或 `disable()`，异常上报到 `hook:<名称>`。启停失败的 handle 不会记为已应用，下一次状态同步会重试；首次同步会按当前状态对齐。
 
 ### 窗口线程任务
 
