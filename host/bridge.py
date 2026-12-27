@@ -1,5 +1,6 @@
 """本机进程间传输：StateServer（主机侧）与 StateClient（载荷侧）。
 只负责监听、认证、心跳、重连与消息投递；消息结构与语义由 protocol 定义。"""
+import json
 import os
 import threading
 import time
@@ -10,7 +11,7 @@ from . import config, protocol
 
 HOST = config.BRIDGE_HOST
 PORT = config.BRIDGE_PORT
-KEY_FILE = config.BRIDGE_KEY_FILE
+BRIDGE_FILE = config.BRIDGE_FILE
 
 _POLL_INTERVAL = 0.25
 _HEARTBEAT_INTERVAL = 1.0
@@ -18,25 +19,33 @@ _HEARTBEAT_TIMEOUT = 3.5
 _RECONNECT_INTERVAL = 0.5
 
 
+def _read_endpoint():
+    with open(BRIDGE_FILE, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data["host"], int(data["port"]), bytes.fromhex(data["authkey"])
+
+
 class StateServer:
     """主机侧：监听本机端口，将 ready / attached / error 消息分发给回调。"""
 
     def __init__(self, on_ready=None, on_message=None, on_disconnect=None,
-                 host=HOST, port=PORT, key_file=KEY_FILE):
+                 host=HOST, port=PORT, bridge_file=BRIDGE_FILE):
         self.on_ready = on_ready
         self.on_message = on_message
         self.on_disconnect = on_disconnect
-        self._key_file = os.fspath(key_file)
+        self._bridge_file = os.fspath(bridge_file)
         self._conn = None
         self._conn_lock = threading.Lock()
         self._send_lock = threading.Lock()
         self._closed = False
         self._authkey = os.urandom(32)
         self._listener = Listener((host, port), family="AF_INET", authkey=self._authkey)
-        tmp = self._key_file + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(self._authkey)
-        os.replace(tmp, self._key_file)
+        bound_host, bound_port = self._listener.address
+        tmp = self._bridge_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(
+                {"host": bound_host, "port": bound_port, "authkey": self._authkey.hex()}, f)
+        os.replace(tmp, self._bridge_file)
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _send(self, conn, msg) -> bool:
@@ -145,7 +154,7 @@ class StateServer:
             except OSError:
                 pass
         try:
-            os.remove(self._key_file)
+            os.remove(self._bridge_file)
         except OSError:
             pass
 
@@ -158,10 +167,9 @@ class StateClient:
         self.on_action = on_action
         self._send_lock = threading.Lock()
         self._last_state = {}
-        with open(KEY_FILE, "rb") as f:
-            authkey = f.read()
+        host, port, authkey = _read_endpoint()
         try:
-            self._conn = Client((HOST, PORT), family="AF_INET", authkey=authkey)
+            self._conn = Client((host, port), family="AF_INET", authkey=authkey)
         except AuthenticationError as exc:
             raise OSError(f"bridge auth failed: {exc}") from exc
 
@@ -194,9 +202,8 @@ class StateClient:
         while True:
             time.sleep(_RECONNECT_INTERVAL)
             try:
-                with open(KEY_FILE, "rb") as f:
-                    authkey = f.read()
-                conn = Client((HOST, PORT), family="AF_INET", authkey=authkey)
+                host, port, authkey = _read_endpoint()
+                conn = Client((host, port), family="AF_INET", authkey=authkey)
             except (OSError, AuthenticationError):
                 continue
             try:

@@ -15,7 +15,7 @@ class InjectController:
     """GUI 无关的控制器：通过 on_event 输出 phase / state / status / error 事件。"""
 
     def __init__(self, on_event=None, target=None, host=config.BRIDGE_HOST,
-                 port=config.BRIDGE_PORT, key_file=config.BRIDGE_KEY_FILE):
+                 port=config.BRIDGE_PORT, bridge_file=config.BRIDGE_FILE):
         self.on_event = on_event
         self.registry = capability.load_features(config.FEATURES_DIR)
         if target is None:
@@ -35,7 +35,7 @@ class InjectController:
             on_ready=self._on_ready,
             on_message=self._on_message,
             on_disconnect=self._on_disconnect,
-            host=host, port=port, key_file=key_file)
+            host=host, port=port, bridge_file=bridge_file)
         self.hotkeys = None
         bindings = [(cap.id, cap.hotkey) for cap in self.registry.items if cap.hotkey]
         if bindings:

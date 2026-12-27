@@ -9,7 +9,7 @@ __pycache__/
 *.egg-info/
 
 # Runtime generated
-.bridge_key
+.bridge.json
 .status.*
 
 # IDE / OS
