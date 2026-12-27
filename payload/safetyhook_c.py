@@ -98,6 +98,54 @@ def _check(rc: int, err, what: str) -> None:
     raise OSError(f"{what} failed: {name}, ip={err.ip:#x}")
 
 
+_hub_counter = itertools.count()
+_address_lock = threading.RLock()
+_inline_states = {}
+_mid_states = {}
+_direct_inline = {}
+_direct_mid = {}
+
+
+def _check_direct_address_locked(address, owner):
+    if address in _direct_inline or address in _inline_states:
+        raise HookConflictError(f"{owner}: 地址 {address:#x} 已被 inline 钩子占用")
+    if address in _direct_mid or address in _mid_states:
+        raise HookConflictError(f"{owner}: 地址 {address:#x} 已被 mid 钩子占用")
+
+
+def _create_inline_hook(target_addr, cdecl, flags, fn):
+    cb = ffi.callback(cdecl, fn)
+    err = ffi.new("ShError *")
+    out = ffi.new("void **")
+    rc = _lib.sh_inline_create(
+        ffi.cast("void *", int(target_addr)), ffi.cast("void *", cb),
+        flags, out, err)
+    _check(rc, err, "sh_inline_create")
+    fn._cb, fn._handle = cb, out[0]
+    fn.original = ffi.cast(cdecl, _lib.sh_inline_original(fn._handle))
+
+    def enable():
+        e = ffi.new("ShError *")
+        _check(_lib.sh_inline_enable(fn._handle, e), e, "sh_inline_enable")
+
+    def disable():
+        e = ffi.new("ShError *")
+        _check(_lib.sh_inline_disable(fn._handle, e), e, "sh_inline_disable")
+
+    def enabled():
+        return bool(_lib.sh_inline_enabled(fn._handle))
+
+    def remove():
+        if fn._handle:
+            _lib.sh_inline_destroy(fn._handle)
+            fn._handle = None
+            fn._cb = None
+            fn.original = None
+
+    fn.enable, fn.disable, fn.enabled, fn.remove = enable, disable, enabled, remove
+    return fn._handle
+
+
 def inline_hook(target_addr: int, cdecl: str, flags: int = 0):
     """装饰器：安装 inline hook，被装饰函数即 detour。
 
@@ -108,39 +156,55 @@ def inline_hook(target_addr: int, cdecl: str, flags: int = 0):
     """
 
     def deco(fn):
-        cb = ffi.callback(cdecl, fn)
-        err = ffi.new("ShError *")
-        out = ffi.new("void **")
-        rc = _lib.sh_inline_create(
-            ffi.cast("void *", int(target_addr)), ffi.cast("void *", cb),
-            flags, out, err)
-        _check(rc, err, "sh_inline_create")
-        handle = out[0]
-        fn._cb, fn._handle = cb, handle
-        fn.original = ffi.cast(cdecl, _lib.sh_inline_original(handle))
-
-        def enable():
-            e = ffi.new("ShError *")
-            _check(_lib.sh_inline_enable(handle, e), e, "sh_inline_enable")
-
-        def disable():
-            e = ffi.new("ShError *")
-            _check(_lib.sh_inline_disable(handle, e), e, "sh_inline_disable")
-
-        def enabled():
-            return bool(_lib.sh_inline_enabled(handle))
+        address = int(target_addr)
+        owner = getattr(fn, "__name__", "inline")
+        with _address_lock:
+            _check_direct_address_locked(address, owner)
+            handle = _create_inline_hook(address, cdecl, flags, fn)
+            _direct_inline[address] = handle
+        raw_remove = fn.remove
 
         def remove():
-            if getattr(fn, "_handle", None):
-                _lib.sh_inline_destroy(fn._handle)
-                fn._handle = None
-                fn._cb = None
-                fn.original = None
+            with _address_lock:
+                raw_remove()
+                if _direct_inline.get(address) is handle:
+                    _direct_inline.pop(address, None)
 
-        fn.enable, fn.disable, fn.enabled, fn.remove = enable, disable, enabled, remove
+        fn.remove = remove
         return fn
 
     return deco
+
+
+def _create_mid_hook(target_addr, flags, fn):
+    cb = ffi.callback("void (*)(ShContext *)", fn)
+    err = ffi.new("ShError *")
+    out = ffi.new("void **")
+    rc = _lib.sh_mid_create(
+        ffi.cast("void *", int(target_addr)), ffi.cast("void *", cb),
+        flags, out, err)
+    _check(rc, err, "sh_mid_create")
+    fn._cb, fn._handle = cb, out[0]
+
+    def enable():
+        e = ffi.new("ShError *")
+        _check(_lib.sh_mid_enable(fn._handle, e), e, "sh_mid_enable")
+
+    def disable():
+        e = ffi.new("ShError *")
+        _check(_lib.sh_mid_disable(fn._handle, e), e, "sh_mid_disable")
+
+    def enabled():
+        return bool(_lib.sh_mid_enabled(fn._handle))
+
+    def remove():
+        if fn._handle:
+            _lib.sh_mid_destroy(fn._handle)
+            fn._handle = None
+            fn._cb = None
+
+    fn.enable, fn.disable, fn.enabled, fn.remove = enable, disable, enabled, remove
+    return fn._handle
 
 
 def mid_hook(target_addr: int, flags: int = 0):
@@ -150,33 +214,21 @@ def mid_hook(target_addr: int, flags: int = 0):
     """
 
     def deco(fn):
-        cb = ffi.callback("void (*)(ShContext *)", fn)
-        err = ffi.new("ShError *")
-        out = ffi.new("void **")
-        rc = _lib.sh_mid_create(
-            ffi.cast("void *", int(target_addr)), ffi.cast("void *", cb),
-            flags, out, err)
-        _check(rc, err, "sh_mid_create")
-        fn._cb, fn._handle = cb, out[0]
-
-        def enable():
-            e = ffi.new("ShError *")
-            _check(_lib.sh_mid_enable(fn._handle, e), e, "sh_mid_enable")
-
-        def disable():
-            e = ffi.new("ShError *")
-            _check(_lib.sh_mid_disable(fn._handle, e), e, "sh_mid_disable")
-
-        def enabled():
-            return bool(_lib.sh_mid_enabled(fn._handle))
+        address = int(target_addr)
+        owner = getattr(fn, "__name__", "mid")
+        with _address_lock:
+            _check_direct_address_locked(address, owner)
+            handle = _create_mid_hook(address, flags, fn)
+            _direct_mid[address] = handle
+        raw_remove = fn.remove
 
         def remove():
-            if getattr(fn, "_handle", None):
-                _lib.sh_mid_destroy(fn._handle)
-                fn._handle = None
-                fn._cb = None
+            with _address_lock:
+                raw_remove()
+                if _direct_mid.get(address) is handle:
+                    _direct_mid.pop(address, None)
 
-        fn.enable, fn.disable, fn.enabled, fn.remove = enable, disable, enabled, remove
+        fn.remove = remove
         return fn
 
     return deco
@@ -224,12 +276,6 @@ class Subscriber:
         self.disable()
         self.hub._remove_subscriber(self)
         return self
-
-
-_hub_counter = itertools.count()
-_address_lock = threading.RLock()
-_inline_states = {}
-_mid_states = {}
 
 
 class _HubBase:
@@ -291,8 +337,6 @@ class _HubBase:
                 state = self._ensure_state_locked()
                 state.ensure_hook(self.name)
                 sub.active = True
-                sub.faulted = False
-                sub.faults = 0
                 self._active_count += 1
                 state.active_total += 1
 
@@ -308,10 +352,10 @@ class _HubBase:
             with _address_lock:
                 if sub.active:
                     sub.active = False
-                    self._active_count = max(0, self._active_count - 1)
+                    self._active_count -= 1
                     state = self._state
                     if state is not None:
-                        state.active_total = max(0, state.active_total - 1)
+                        state.active_total -= 1
                 state = self._state
                 if disable_physical and state is not None and state.active_total == 0:
                     state.disable_hook(self.name)
@@ -364,13 +408,12 @@ class _InlineSharedState(_SharedStateBase):
                 return self.dispatch(args)
 
             try:
-                hook = inline_hook(
-                    self.address, self.signature,
-                    flags=SH_INLINE_START_DISABLED)(detour)
+                _create_inline_hook(
+                    self.address, self.signature, SH_INLINE_START_DISABLED, detour)
             except Exception as exc:
                 raise SharedHookError(f"{label}: 创建 inline 钩子失败: {exc}") from exc
-            self.hook = hook
-            self.original = hook.original
+            self.hook = detour
+            self.original = detour.original
         if not self.hook.enabled():
             try:
                 self.hook.enable()
@@ -423,11 +466,10 @@ class _MidSharedState(_SharedStateBase):
                 self.dispatch(ctx)
 
             try:
-                hook = mid_hook(
-                    self.address, flags=SH_MID_START_DISABLED)(detour)
+                _create_mid_hook(self.address, SH_MID_START_DISABLED, detour)
             except Exception as exc:
                 raise SharedHookError(f"{label}: 创建 mid 钩子失败: {exc}") from exc
-            self.hook = hook
+            self.hook = detour
         if not self.hook.enabled():
             try:
                 self.hook.enable()
@@ -465,8 +507,10 @@ class SharedInlineHook(_HubBase):
 
     def _ensure_state_locked(self):
         address = self._resolve_address()
-        if address in _mid_states:
-            raise HookConflictError(f"{self.name}: 地址 {address:#x} 已被 mid 共享钩子占用")
+        if address in _mid_states or address in _direct_mid:
+            raise HookConflictError(f"{self.name}: 地址 {address:#x} 已被 mid 钩子占用")
+        if address in _direct_inline:
+            raise HookConflictError(f"{self.name}: 地址 {address:#x} 已被独立 inline 钩子占用")
         state = _inline_states.get(address)
         if state is None:
             state = _InlineSharedState(address, self.signature)
@@ -487,8 +531,10 @@ class SharedMidHook(_HubBase):
 
     def _ensure_state_locked(self):
         address = self._resolve_address()
-        if address in _inline_states:
-            raise HookConflictError(f"{self.name}: 地址 {address:#x} 已被 inline 共享钩子占用")
+        if address in _inline_states or address in _direct_inline:
+            raise HookConflictError(f"{self.name}: 地址 {address:#x} 已被 inline 钩子占用")
+        if address in _direct_mid:
+            raise HookConflictError(f"{self.name}: 地址 {address:#x} 已被独立 mid 钩子占用")
         state = _mid_states.get(address)
         if state is None:
             state = _MidSharedState(address)

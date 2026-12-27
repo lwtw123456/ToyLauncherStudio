@@ -33,7 +33,7 @@ def setup(ctx):
     def on_change_fov_fps(next_fn, self_ptr, value):
         try:
             set_sync(0)
-            set_frame(max(1, min(100000, int(ctx.state.get("target_fps", 120) or 120))))
+            set_frame(int(ctx.state.get("target_fps", 120)))
         except Exception as exc:
             ctx.report_error("changeFov:fps", exc)
         return next_fn(self_ptr, value)

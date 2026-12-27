@@ -37,16 +37,12 @@ class _FeatureScope:
 
 def _default_return(cdecl):
     """按函数指针声明返回安全的零值，用于 Hook 异常兜底。"""
-    try:
-        result = ffi.typeof(cdecl).result
-    except Exception:
+    result = ffi.typeof(cdecl).result
+    if result.kind == "void":
         return None
-    kind = getattr(result, "kind", None)
-    if kind == "void":
-        return None
-    if kind == "pointer":
+    if result.kind == "pointer":
         return ffi.NULL
-    if kind == "primitive":
+    if result.kind == "primitive":
         if result.cname in ("float", "double"):
             return 0.0
         return 0
@@ -83,9 +79,7 @@ class RuntimeContext:
 
     def _record_resource(self, handle):
         scope = self._scope
-        if scope is None:
-            return
-        if not any(item is handle for item in scope.resources):
+        if scope is not None:
             scope.resources.append(handle)
 
     def _begin_scope(self, name):
@@ -248,7 +242,7 @@ class RuntimeContext:
                     if frame["called"]:
                         return frame["result"]
                     hook = hook_box[0]
-                    original = getattr(hook, "original", None) if hook is not None else None
+                    original = hook.original
                     if original is not None:
                         try:
                             return original(*args)
@@ -261,18 +255,18 @@ class RuntimeContext:
             guarded.__name__ = name
             hook = sh.inline_hook(
                 target_addr, signature, flags=sh.SH_INLINE_START_DISABLED)(guarded)
-            raw_original = getattr(hook, "original", None)
-            if raw_original is not None:
-                def original(*args):
-                    stack = getattr(frames, "stack", None)
-                    frame = stack[-1] if stack else None
-                    result = raw_original(*args)
-                    if frame is not None:
-                        frame["called"] = True
-                        frame["result"] = result
-                    return result
+            raw_original = hook.original
 
-                hook.original = original
+            def original(*args):
+                stack = getattr(frames, "stack", None)
+                frame = stack[-1] if stack else None
+                result = raw_original(*args)
+                if frame is not None:
+                    frame["called"] = True
+                    frame["result"] = result
+                return result
+
+            hook.original = original
             hook_box[0] = hook
             self.keep(hook)
             self._bind_deferred_switches(hook)
@@ -362,10 +356,7 @@ class RuntimeContext:
         addr = winmem.find(sig, module=self.module, executable_only=True)
         if not addr:
             base = winmem.module_base(self.module)
-            try:
-                global_hit = winmem.find(sig, executable_only=True) or 0
-            except Exception:
-                global_hit = 0
+            global_hit = winmem.find(sig, executable_only=True) or 0
             raise RuntimeError(
                 f"特征码未命中: {sig[:36]}... "
                 f"(module={self.module!r}, base={base:#x}, global_hit={global_hit:#x})")
@@ -374,7 +365,6 @@ class RuntimeContext:
 
     def run_on_main_thread(self, task, timeout_ms=2000):
         """把任务投递到目标窗口线程同步执行并返回结果。"""
-        main_thread.start()
         return main_thread.run(task, timeout_ms)
 
     def add_state_listener(self, listener):
@@ -401,7 +391,7 @@ class RuntimeContext:
             self.report_error(f"action:{action_id}", exc)
 
     def on_state(self, state):
-        self.state = dict(state or {})
+        self.state = dict(state)
         for listener in list(self._state_listeners):
             try:
                 listener()
@@ -464,14 +454,9 @@ def run():
         error = f"{type(exc).__name__}: {exc}"
         _fail_before_client([_format_traceback("setup", exc)], error)
         return
-    target = getattr(registry, "target", None)
-    if target is None:
-        exc = ValueError("功能目录缺少有效的目标声明")
-        _fail_before_client([_format_traceback("target", exc)], str(exc))
-        return
-    ctx = RuntimeContext(target)
+    ctx = RuntimeContext(registry.target)
     _KEEPALIVE.append(ctx)
-    load_errors = getattr(registry, "load_errors", ())
+    load_errors = registry.load_errors
     for name, exc in load_errors:
         ctx.report_error(f"load:{name}", exc)
     scopes = []

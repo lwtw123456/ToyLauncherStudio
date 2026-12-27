@@ -42,11 +42,7 @@ def main():
     try:
         root.mainloop()
     finally:
-        if controller is not None:
-            try:
-                controller.close()
-            except Exception:
-                pass
+        controller.close()
     return 0
 
 

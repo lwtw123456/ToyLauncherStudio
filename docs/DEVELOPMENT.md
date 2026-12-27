@@ -130,6 +130,7 @@ hook.remove()
 ```
 
 - `setup` 阶段调用 `enable()`、`disable()`、`remove()` 会延迟到所有模块 `setup` 完成后生效；`start_disabled=True` 表示默认不启用。
+- 同地址只能由一个独立 Hook 独占，或由同类共享 Hub 复用；独立 Hook 重复占址、inline/mid 混用、独立与共享 Hook 冲突都会抛出 `HookConflictError`。同地址跨功能复用必须使用共享 Hook。
 - `inline_hook` 回调抛出异常时上报 `inline:<函数名>`；如果本次回调已经成功调用过 `.original(...)`，直接返回该结果，不重复调用原函数；否则调用 `.original(*args)` 兜底，兜底也失败时上报 `inline_fallback:<函数名>`，并返回按 `signature` 推导的安全零值。
 - `mid_hook` 回调抛出异常时上报 `mid:<函数名>`；mid hook 没有原函数调用与兜底重试，每次命中只执行一次回调。
 

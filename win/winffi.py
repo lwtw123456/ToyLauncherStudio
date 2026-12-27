@@ -95,6 +95,10 @@ DWORD GetCurrentProcessId(void);
 DWORD GetLastError(void);
 void SetLastError(DWORD dwErrCode);
 HMODULE GetModuleHandleW(const wchar_t *lpModuleName);
+BOOL ReadProcessMemory(HANDLE hProcess, const void *lpBaseAddress, void *lpBuffer, size_t nSize,
+                       size_t *lpNumberOfBytesRead);
+BOOL WriteProcessMemory(HANDLE hProcess, void *lpBaseAddress, const void *lpBuffer, size_t nSize,
+                        size_t *lpNumberOfBytesWritten);
 size_t VirtualQuery(const void *lpAddress, MEMORY_BASIC_INFORMATION *lpBuffer, size_t dwLength);
 BOOL VirtualProtect(void *lpAddress, size_t dwSize, DWORD flNewProtect, DWORD *lpflOldProtect);
 BOOL FlushInstructionCache(HANDLE hProcess, const void *lpBaseAddress, size_t dwSize);

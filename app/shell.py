@@ -208,27 +208,23 @@ class LauncherWindow:
 
     def _show_traceback(self, text):
         dialog = self._traceback_dialog
-        if dialog is None or getattr(dialog, "_closed", True):
+        if dialog is None or dialog._closed:
             self._traceback_dialog = TracebackDialog(self.root, text)
             return
         dialog.set_content(text)
-        try:
-            dialog.lift()
-        except tk.TclError:
-            pass
+        dialog.lift()
 
     def _handle_event(self, event):
-        kind = event.get("event")
+        kind = event["event"]
         if kind == "phase":
-            self._render_phase(event.get("phase") or "idle")
+            self._render_phase(event["phase"])
         elif kind == "state":
-            self._apply_state(event.get("state") or {})
+            self._apply_state(event["state"])
         elif kind == "status":
-            self._append_event(str(event.get("text") or ""), event.get("level") or "neutral")
+            self._append_event(event["text"], event["level"])
         elif kind == "error":
-            text = str(event.get("text") or "")
             self._append_event("Traceback", "error")
-            self._show_traceback(text)
+            self._show_traceback(event["text"])
 
     def _poll(self):
         if self._closing:
@@ -238,26 +234,14 @@ class LauncherWindow:
                 self._handle_event(self.events.get_nowait())
         except queue.Empty:
             pass
-        try:
-            self._poll_job = self.root.after(50, self._poll)
-        except tk.TclError:
-            pass
+        self._poll_job = self.root.after(50, self._poll)
 
     def close(self):
         if self._closing:
             return
         self._closing = True
         if self._poll_job is not None:
-            try:
-                self.root.after_cancel(self._poll_job)
-            except tk.TclError:
-                pass
+            self.root.after_cancel(self._poll_job)
             self._poll_job = None
-        try:
-            self.controller.close()
-        except Exception:
-            pass
-        try:
-            self.root.destroy()
-        except tk.TclError:
-            pass
+        self.controller.close()
+        self.root.destroy()

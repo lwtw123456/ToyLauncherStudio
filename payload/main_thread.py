@@ -145,11 +145,8 @@ def _win_event_entry(hook, event, hwnd, id_object, id_child, id_thread, event_ti
     try:
         if not hwnd or id_object != OBJID_WINDOW or id_child != CHILDID_SELF:
             return
-        if _ptr_int(_u32.GetAncestor(hwnd, GA_ROOT)) != _ptr_int(hwnd):
-            return
-        thread_id = _watcher_thread_id
-        if thread_id:
-            _u32.PostThreadMessageW(thread_id, REFRESH_MESSAGE, 0, 0)
+        if _ptr_int(_u32.GetAncestor(hwnd, GA_ROOT)) == _ptr_int(hwnd):
+            _u32.PostThreadMessageW(_watcher_thread_id, REFRESH_MESSAGE, 0, 0)
     except Exception:
         pass
 
@@ -326,7 +323,7 @@ def run(task, timeout_ms: int = DEFAULT_TIMEOUT_MS):
         if _slot is not None:
             if _slot["phase"] == "done":
                 _slot = None
-            elif _slot["phase"] != "idle":
+            else:
                 raise MainThreadError("busy", "主线程已有任务正在执行")
         _slot = {
             "phase": "queued",

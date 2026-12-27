@@ -48,8 +48,6 @@ class InjectController:
                 raise
         for name, exc in self.registry.load_errors:
             text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-            if not exc.__traceback__:
-                text = f"[load:{name}]\n{text}"
             self._emit({"event": "error", "text": text})
 
     def _emit(self, event: dict):
@@ -113,8 +111,6 @@ class InjectController:
 
     def _dispatch_hotkey(self, cap_id: str):
         cap = self.registry.get(cap_id)
-        if cap is None:
-            return
         with self._lock:
             if self._closed:
                 return

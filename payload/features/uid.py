@@ -59,7 +59,7 @@ def find_playerid():
     global pid_text
     p = pid_text
     native = native_ptr(p) if p else 0
-    if p and native and native_managed(native) == p and comp_name(p) == "PlayerID":
+    if native and native_managed(native) == p and comp_name(p) == "PlayerID":
         return p
     pid_text = 0
     for path in PROFILE_PATHS:
@@ -80,7 +80,7 @@ def apply_text(kind, text):
     if not originals[kind]:
         if (cur.isdigit() if kind == "PlayerID" else cur.startswith("UID")):
             originals[kind] = cur
-    if cur == text or "orig_set_text" not in API:
+    if cur == text:
         return
     new = API["new"](text.encode("utf-8"))
     if new:

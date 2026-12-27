@@ -6,7 +6,7 @@ r"""winmem - Windows 进程内内存底层能力（cffi ABI，64 位）
     scan(sig, module=None, executable_only=False)  找全部命中地址
     is_readable(address, size)                地址范围是否可读
     read_bytes(address, size)                 读内存字节
-    write_bytes(address, data, size=None)     写内存字节
+    write_bytes(address, data)                写内存字节
     patch(address, data, *, enable=True)      创建可启停/回滚的补丁对象
     PatchError                                操作失败异常
 
@@ -94,8 +94,6 @@ def _base_protection(protection: int) -> int:
 
 
 def _is_executable_protection(protection: int) -> bool:
-    if protection & (PAGE_GUARD | PAGE_NOACCESS):
-        return False
     return _base_protection(protection) in _EXECUTABLE_PROTECTIONS
 
 
@@ -124,7 +122,7 @@ def _check_accessible(address: int, size: int) -> object | None:
         return None
     base = _ptr_int(mbi.BaseAddress)
     offset = address - base
-    if offset < 0 or offset > mbi.RegionSize or size > mbi.RegionSize - offset:
+    if size > mbi.RegionSize - offset:
         return None
     return mbi
 
@@ -239,15 +237,23 @@ def _finditer_overlap(rx, buf):
         pos = m.start() + 1
 
 
+def _rpm_read(address: int, size: int) -> bytes | None:
+    buf = ffi.new("unsigned char[]", size)
+    read = ffi.new("size_t *")
+    if not _k32.ReadProcessMemory(
+            _k32.GetCurrentProcess(), ffi.cast("const void *", address), buf, size, read):
+        return None
+    return bytes(ffi.buffer(buf, size))
+
+
 def _read_chunks(base, size, length):
     """按块读取并留 overlap 防跨块漏；读取失败则跳过该块。"""
     chunk = max(_CHUNK, length)
     off = 0
     while off < size:
         n = min(chunk, size - off)
-        try:
-            buf = bytes(ffi.buffer(ffi.cast("char *", base + off), n))
-        except (OSError, ValueError):
+        buf = _rpm_read(base + off, n)
+        if buf is None:
             off += n
             continue
         yield off, buf
@@ -286,10 +292,7 @@ def find(sig, module=None, executable_only=False) -> int | None:
 def _read_bytes(address: int, size: int) -> bytes | None:
     if _check_accessible(address, size) is None:
         return None
-    try:
-        return bytes(ffi.buffer(ffi.cast("char *", address), size))
-    except (OSError, ValueError):
-        return None
+    return _rpm_read(address, size)
 
 
 def is_readable(address: int, size: int) -> bool:
@@ -350,8 +353,6 @@ def _safe_write(address: int, data: bytes | bytearray | memoryview | str) -> tup
     payload = _coerce_bytes(data)
     size = len(payload)
     address = int(address or 0)
-    if address <= 0 or size == 0:
-        return False, False
 
     mbi = _check_accessible(address, size)
     if mbi is None:
@@ -368,16 +369,19 @@ def _safe_write(address: int, data: bytes | bytearray | memoryview | str) -> tup
             return False, False
         old_protection = previous[0]
 
-    ffi.memmove(ffi.cast("void *", address), payload, size)
+    buf = ffi.new("unsigned char[]", payload)
+    written = ffi.new("size_t *")
+    ok = bool(_k32.WriteProcessMemory(
+        _k32.GetCurrentProcess(), ffi.cast("void *", address), buf, size, written))
 
     if change_required:
         ignored = ffi.new("DWORD *")
         if not _k32.VirtualProtect(ffi.cast("void *", address), size, old_protection, ignored):
-            return True, False
-    if executable and not _k32.FlushInstructionCache(
+            ok = False
+    if ok and executable and not _k32.FlushInstructionCache(
             _k32.GetCurrentProcess(), ffi.cast("void *", address), size):
-        return True, False
-    return True, True
+        ok = False
+    return True, ok
 
 
 def write_bytes(address: int, data: bytes | bytearray | memoryview | str) -> bool:
@@ -403,10 +407,7 @@ class _Patch:
         self._enabled = False
         self._restore = False
 
-        try:
-            target = int(address) if address else 0
-        except (TypeError, ValueError):
-            target = 0
+        target = int(address or 0)
         if target <= 0 or target > _MAX_ADDRESS:
             raise ValueError("patch target is null")
 
@@ -414,16 +415,9 @@ class _Patch:
         if not data:
             raise ValueError("patch bytes are empty")
 
-        mbi = _query(target)
-        if mbi is None or mbi.State != MEM_COMMIT:
-            raise PatchError("patch target is not committed memory")
-
-        region_base = _ptr_int(mbi.BaseAddress)
-        region_end = region_base + mbi.RegionSize
-        if target > region_end or len(data) > region_end - target:
-            raise PatchError("patch crosses memory region boundary")
-
-        original = _read_bytes(target, len(data))
+        if _check_accessible(target, len(data)) is None:
+            raise PatchError("patch target is not readable memory")
+        original = _rpm_read(target, len(data))
         if original is None:
             raise PatchError("failed to read original patch bytes")
 
@@ -446,14 +440,12 @@ class _Patch:
             if not ok:
                 return False
             self._enabled = True
-            self._restore = True
             return True
 
     def disable(self) -> bool:
         """写回原始字节；成功或本来就无需还原返回 True。"""
         with self._lock:
             if not self._restore:
-                self._enabled = False
                 return True
             _attempted, ok = _safe_write(self._target, self._original)
             if not ok:

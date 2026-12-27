@@ -30,8 +30,6 @@ class CapabilityRow(ttk.Frame):
         self.cap = cap
         self.on_change = on_change
         self.on_action = on_action
-        self._enabled = False
-        self._updating = False
         self._value = value
         self.columnconfigure(0, weight=1)
         title = ttk.Frame(self)
@@ -75,17 +73,9 @@ class CapabilityRow(ttk.Frame):
         self.widget.pack()
 
     def _select_value(self, value):
-        try:
-            self.widget.current(self._values.index(value))
-        except (ValueError, tk.TclError):
-            pass
+        self.widget.current(self._values.index(value))
 
     def _feature_changed(self):
-        if self._updating:
-            return
-        if not self._enabled:
-            self.var.set(bool(self._value))
-            return
         requested = bool(self.var.get())
         result = self.on_change(self.cap.id, requested)
         if result is None:
@@ -95,8 +85,6 @@ class CapabilityRow(ttk.Frame):
 
     def _select_changed(self, _event=None):
         index = self.widget.current()
-        if index < 0 or index >= len(self._values):
-            return
         result = self.on_change(self.cap.id, self._values[index])
         if result is None:
             self._select_value(self._value)
@@ -104,11 +92,6 @@ class CapabilityRow(ttk.Frame):
             self._value = result
 
     def _entry_commit(self, _event=None):
-        if self._updating:
-            return
-        if not self._enabled:
-            self.var.set(_format_value(self.cap, self._value))
-            return
         result = self.on_change(self.cap.id, self.var.get())
         if result is None:
             self.var.set(_format_value(self.cap, self._value))
@@ -119,30 +102,24 @@ class CapabilityRow(ttk.Frame):
             self.var.set(text)
 
     def set_enabled(self, enabled):
-        self._enabled = bool(enabled)
-        if self.cap.kind == "action":
-            self.widget.configure(state="normal" if enabled else "disabled")
-        elif self.cap.kind == "feature":
-            self.widget.configure(state="normal" if enabled else "disabled")
-        elif self.cap.value_type == "select":
-            self.widget.configure(state="readonly" if enabled else "disabled")
+        if not enabled:
+            state = "disabled"
+        elif self.cap.kind == "value" and self.cap.value_type == "select":
+            state = "readonly"
         else:
-            self.widget.configure(state="normal" if enabled else "disabled")
+            state = "normal"
+        self.widget.configure(state=state)
 
     def apply_state(self, state):
         value = state.get(self.cap.id, self.cap.default)
         self._value = value
-        self._updating = True
-        try:
-            if self.cap.kind == "feature":
-                self.var.set(bool(value))
-            elif self.cap.kind == "value":
-                if self.cap.value_type == "select":
-                    self._select_value(value)
-                else:
-                    self.var.set(_format_value(self.cap, value))
-        finally:
-            self._updating = False
+        if self.cap.kind == "feature":
+            self.var.set(bool(value))
+        elif self.cap.kind == "value":
+            if self.cap.value_type == "select":
+                self._select_value(value)
+            else:
+                self.var.set(_format_value(self.cap, value))
 
 
 class SectionCardView(ui.Card):

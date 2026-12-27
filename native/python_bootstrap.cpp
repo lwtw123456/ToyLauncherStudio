@@ -56,7 +56,7 @@ std::string WideToUtf8(const std::wstring& wide) {
 
 bool IsPython3xDll(const wchar_t* name) {
     const size_t len = std::wcslen(name);
-    return len > 4 && ::_wcsnicmp(name, L"python3", 7) == 0 && name[7] >= L'0' && name[7] <= L'9' &&
+    return len > 7 && ::_wcsnicmp(name, L"python3", 7) == 0 && name[7] >= L'0' && name[7] <= L'9' &&
            ::_wcsicmp(name + len - 4, L".dll") == 0;
 }
 
@@ -201,8 +201,8 @@ DWORD WINAPI Boot(LPVOID) {
         reinterpret_cast<void* (*)(void)>(::GetProcAddress(python, "PyEval_SaveThread"));
     auto gil_ensure = reinterpret_cast<int (*)(void)>(::GetProcAddress(python, "PyGILState_Ensure"));
     auto gil_release = reinterpret_cast<void (*)(int)>(::GetProcAddress(python, "PyGILState_Release"));
-    if (initialize_ex == nullptr || run_simple_string == nullptr || save_thread == nullptr ||
-        gil_ensure == nullptr || gil_release == nullptr) {
+    if (initialize_ex == nullptr || is_initialized == nullptr || run_simple_string == nullptr ||
+        save_thread == nullptr || gil_ensure == nullptr || gil_release == nullptr) {
         return fail_boot(L"Python 运行库缺少必要导出函数: " + python_path);
     }
 
@@ -210,7 +210,7 @@ DWORD WINAPI Boot(LPVOID) {
         "__file__ = \"" + EscapePyString(WideToUtf8(script_path)) + "\"\n"
         "exec(compile(open(__file__, \"rb\").read(), __file__, \"exec\"), globals())\n";
 
-    const bool already_initialized = is_initialized != nullptr && is_initialized() != 0;
+    const bool already_initialized = is_initialized() != 0;
     int run_result = 0;
     if (already_initialized) {
         const int gil_state = gil_ensure();
@@ -231,11 +231,7 @@ DWORD WINAPI Boot(LPVOID) {
         const DWORD event_error = ::GetLastError();
         return fail_boot(L"创建 Loaded 事件失败（Win32 错误 " + std::to_wstring(event_error) + L"）");
     }
-    if (g_loaded_event == nullptr) {
-        g_loaded_event = loaded;
-    } else {
-        ::CloseHandle(loaded);
-    }
+    g_loaded_event = loaded;
     ::CloseHandle(booting);
     SignalReady(kReadyEvent);
     return 0;
@@ -251,7 +247,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         HMODULE pinned = nullptr;
         ::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                              reinterpret_cast<LPCWSTR>(&DllMain), &pinned);
-        const HANDLE thread = ::CreateThread(nullptr, 0, Boot, nullptr, 0, nullptr);
+        const HANDLE thread = ::CreateThread(nullptr, 4 * 1024 * 1024, Boot, nullptr, 0, nullptr);
         if (thread != nullptr) ::CloseHandle(thread);
     }
     return TRUE;

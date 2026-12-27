@@ -162,12 +162,12 @@ class CapabilityRegistry:
             try:
                 if isinstance(raw, bool):
                     raise ValueError
-                value = int(str(raw).strip()) if isinstance(raw, str) else int(raw)
+                value = int(raw)
             except (TypeError, ValueError):
                 return None, self._number_error(cap, "整数")
             return self._clamp(cap, value), None
         try:
-            value = float(str(raw).strip()) if isinstance(raw, str) else float(raw)
+            value = float(raw)
         except (TypeError, ValueError):
             return None, self._number_error(cap, "数值")
         if not math.isfinite(value):
