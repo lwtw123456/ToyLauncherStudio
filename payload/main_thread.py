@@ -200,14 +200,18 @@ def _refresh_windows():
                 exstyle = int(_u32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)) & 0xFFFFFFFF
                 if exstyle & WS_EX_TOOLWINDOW:
                     return True
-                rect = ffi.new("RECT *")
-                if not _u32.GetClientRect(hwnd, rect):
-                    return True
-                width = rect.right - rect.left
-                height = rect.bottom - rect.top
-                if width <= 0 or height <= 0:
-                    return True
-                candidates.append((key, width * height))
+                if _u32.IsIconic(hwnd):
+                    area = 0
+                else:
+                    rect = ffi.new("RECT *")
+                    if not _u32.GetClientRect(hwnd, rect):
+                        return True
+                    width = rect.right - rect.left
+                    height = rect.bottom - rect.top
+                    if width <= 0 or height <= 0:
+                        return True
+                    area = width * height
+                candidates.append((key, area))
             except Exception:
                 pass
             return True

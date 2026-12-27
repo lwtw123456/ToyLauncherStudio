@@ -23,20 +23,15 @@ def summary(state):
 
 def setup(ctx):
     addrs = {k: ctx.resolve(SIG[k]) for k in (
-        "change_fov", "get_frame_count", "set_sync_count", "set_frame_count")}
+        "get_frame_count", "set_sync_count", "set_frame_count")}
     set_sync = ffi.cast("void (*)(int)", addrs["set_sync_count"])
     set_frame = ffi.cast("void (*)(int)", addrs["set_frame_count"])
 
-    change_fov_hub = ctx.shared_inline(
-        "changeFov", addrs["change_fov"], "void (*)(void *, float)")
+    def apply_fps():
+        set_sync(0)
+        set_frame(int(ctx.state.get("target_fps", 120)))
 
-    def on_change_fov_fps(next_fn, self_ptr, value):
-        try:
-            set_sync(0)
-            set_frame(int(ctx.state.get("target_fps", 120)))
-        except Exception as exc:
-            ctx.report_error("changeFov:fps", exc)
-        return next_fn(self_ptr, value)
+    fps_task = ctx.loop_task(apply_fps, interval_ms=50, main_thread=True, start_disabled=True)
 
     @ctx.inline_hook(addrs["get_frame_count"], "int (*)(void)", start_disabled=True)
     def get_frame_count():
@@ -50,5 +45,4 @@ def setup(ctx):
                 return cap
         return ret
 
-    change_fov_sub = ctx.subscribe(change_fov_hub, "fpsUnlock", on_change_fov_fps)
-    ctx.bind_toggle("fps_unlock", change_fov_sub, get_frame_count)
+    ctx.bind_toggle("fps_unlock", fps_task, get_frame_count)

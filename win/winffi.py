@@ -117,6 +117,7 @@ HWND GetForegroundWindow(void);
 short GetAsyncKeyState(int vKey);
 DWORD GetWindowThreadProcessId(HWND hWnd, DWORD *lpdwProcessId);
 BOOL IsWindowVisible(HWND hWnd);
+BOOL IsIconic(HWND hWnd);
 HWND GetWindow(HWND hWnd, UINT uCmd);
 int GetWindowTextW(HWND hWnd, wchar_t *lpString, int nMaxCount);
 LRESULT SendMessageTimeoutW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam,

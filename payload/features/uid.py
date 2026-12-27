@@ -158,17 +158,15 @@ def refresh_uid(now, state):
 
 def setup(ctx):
     addrs = {k: ctx.resolve(SIG[k]) for k in (
-        "change_fov", "set_text", "string_new", "find_game_object", "set_active")}
+        "set_text", "string_new", "find_game_object", "set_active")}
     API["new"] = ffi.cast("void *(*)(const char *)", addrs["string_new"])
     API["find"] = ffi.cast("void *(*)(void *)", addrs["find_game_object"])
     API["active"] = ffi.cast("void (*)(void *, _Bool)", addrs["set_active"])
 
-    change_fov_hub = ctx.shared_inline(
-        "changeFov", addrs["change_fov"], "void (*)(void *, float)")
-
-    def on_change_fov(next_fn, self_ptr, value):
+    def uid_tick():
         refresh_uid(time.monotonic(), ctx.state)
-        return next_fn(self_ptr, value)
+
+    ctx.loop_task(uid_tick, interval_ms=50, main_thread=True)
 
     @ctx.inline_hook(addrs["set_text"], "void (*)(void *, void *, void *)")
     def set_text(self_ptr, value, method):
@@ -191,4 +189,3 @@ def setup(ctx):
         return set_text.original(as_ptr(self_addr), as_ptr(value_addr), as_ptr(method_addr))
 
     API["orig_set_text"] = set_text.original
-    uid_tick = ctx.subscribe(change_fov_hub, "uidTick", on_change_fov, enabled=True)

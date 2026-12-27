@@ -29,7 +29,7 @@ def validate(state: dict) -> str | None: ...
 - 文件名不以下划线开头；模块按 `(ORDER, 文件名)` 升序加载。
 - `summary(state)` 返回非空文本时拼入状态摘要；`validate(state)` 返回非空字符串时拒绝该状态。
 - 所有模块的 `setup(ctx)` 完成后，再统一激活 setup 期间延迟的 Hook/订阅开关。
-- 单个模块加载或初始化失败时上报完整 traceback，并回滚该模块创建的 Hook、订阅、状态监听器与动作；其他模块继续初始化。
+- 单个模块加载或初始化失败时上报完整 traceback，并回滚该模块创建的 Hook、订阅、循环任务、状态监听器与动作；其他模块继续初始化。
 
 ## 注册能力
 
@@ -197,7 +197,7 @@ sub.is_active
 ctx.bind_toggle(key, *handles) -> None
 ```
 
-将 `ctx.state[key]` 绑定到一组 Hook/订阅对象的启停；状态变化时调用每个 handle 的 `enable()` 或 `disable()`，异常上报到 `hook:<名称>`。启停失败的 handle 不会记为已应用，下一次状态同步会重试；首次同步会按当前状态对齐。
+将 `ctx.state[key]` 绑定到一组 Hook/订阅/循环任务对象的启停；状态变化时调用每个 handle 的 `enable()` 或 `disable()`，异常上报到 `hook:<名称>`。启停失败的 handle 不会记为已应用，下一次状态同步会重试；首次同步会按当前状态对齐。
 
 ### 窗口线程任务
 
@@ -210,6 +210,36 @@ result = ctx.run_on_main_thread(task, timeout_ms=2000)
 - 同一时间仅允许一个任务排队或执行。
 - 失败抛出 `payload.main_thread.MainThreadError`，`code` 为 `unavailable`、`busy` 或 `timeout`。
 - `task` 自身的异常在调用线程重新抛出。
+
+### 循环任务
+
+```python
+task = ctx.loop_task(
+    callback,
+    *,
+    interval_ms=50,
+    main_thread=False,
+    start_disabled=False,
+)
+```
+
+- 按 `interval_ms` 间隔重复执行无参 `callback`，`interval_ms` 必须为大于 0 的数字；首次启用后立即执行一次，之后每次执行结束再等待间隔。
+- `main_thread=False` 在共享后台调度线程执行，回调应轻量、快速返回，不要阻塞，否则会拖慢其他循环任务。
+- `main_thread=True` 每次投递到目标窗口线程执行，不阻塞后台调度。
+- 返回的循环任务对象会自动保活，并带有：
+
+```python
+task.enable()
+task.disable()
+task.enabled        # 属性
+task.close()
+```
+
+- `start_disabled=True` 表示创建后默认不启用；`setup` 阶段的 `enable()`/`disable()` 延迟到所有模块 `setup` 完成后生效，`close()` 会取消尚未生效的启用并永久关闭任务。
+- 支持直接传给 `ctx.bind_toggle(key, task)`，状态变化时自动启停。
+- 回调异常或主线程投递失败上报到 `loop:<callback 函数名>`，循环继续执行。
+- 回调内读取 `ctx.state`，不要原地修改。
+- `close()` 后循环永久停止，不能再次启用。
 
 ## cffi
 

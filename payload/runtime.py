@@ -367,6 +367,18 @@ class RuntimeContext:
         """把任务投递到目标窗口线程同步执行并返回结果。"""
         return main_thread.run(task, timeout_ms)
 
+    def loop_task(self, task, *, interval_ms=50, main_thread=False, start_disabled=False):
+        """创建并保活循环任务，按间隔在后台调度线程或目标窗口线程重复执行。"""
+        from payload.loop_task import LoopTask
+        loop = LoopTask(
+            task, interval_ms, main_thread=main_thread,
+            on_error=lambda name, exc: self.report_error(f"loop:{name}", exc))
+        self.keep(loop)
+        self._bind_deferred_switches(loop)
+        if not start_disabled:
+            loop.enable()
+        return loop
+
     def add_state_listener(self, listener):
         self._state_listeners.append(listener)
         scope = self._scope

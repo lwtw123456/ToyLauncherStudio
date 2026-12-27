@@ -16,7 +16,7 @@ SharedMidHook 支持多个订阅者依次修改上下文。物理钩子在首个
     def my_mid(ctx):          # ctx: cdata ShContext *
         ctx.rcx += 1
 
-    hub = sh.SharedInlineHook("changeFov", address, "void (*)(void *, float)")
+    hub = sh.SharedInlineHook("sharedHook", address, "void (*)(void *, float)")
 """
 from __future__ import annotations
 
