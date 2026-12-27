@@ -5,6 +5,7 @@ ctx.state 只整体替换不原地修改，功能模块的内部状态只在游�
 """
 import os
 import sys
+import threading
 import time
 import traceback
 
@@ -226,13 +227,26 @@ class RuntimeContext:
 
         def decorator(fn):
             hook_box = [None]
+            frames = threading.local()
             name = getattr(fn, "__name__", "hook")
 
+            def frame_stack():
+                stack = getattr(frames, "stack", None)
+                if stack is None:
+                    stack = []
+                    frames.stack = stack
+                return stack
+
             def guarded(*args):
+                stack = frame_stack()
+                frame = {"called": False, "result": None}
+                stack.append(frame)
                 try:
                     return fn(*args)
                 except Exception as exc:
                     self.report_error(f"inline:{name}", exc)
+                    if frame["called"]:
+                        return frame["result"]
                     hook = hook_box[0]
                     original = getattr(hook, "original", None) if hook is not None else None
                     if original is not None:
@@ -241,10 +255,24 @@ class RuntimeContext:
                         except Exception as inner:
                             self.report_error(f"inline_fallback:{name}", inner)
                     return _default_return(signature)
+                finally:
+                    stack.pop()
 
             guarded.__name__ = name
             hook = sh.inline_hook(
                 target_addr, signature, flags=sh.SH_INLINE_START_DISABLED)(guarded)
+            raw_original = getattr(hook, "original", None)
+            if raw_original is not None:
+                def original(*args):
+                    stack = getattr(frames, "stack", None)
+                    frame = stack[-1] if stack else None
+                    result = raw_original(*args)
+                    if frame is not None:
+                        frame["called"] = True
+                        frame["result"] = result
+                    return result
+
+                hook.original = original
             hook_box[0] = hook
             self.keep(hook)
             self._bind_deferred_switches(hook)
