@@ -5,7 +5,7 @@ import os
 import threading
 import traceback
 
-from . import capability, config, protocol
+from . import capability, config, error_log, protocol
 from .bridge import StateServer
 from .hotkeys import HotkeyManager
 from win import swh_inject
@@ -31,6 +31,7 @@ class InjectController:
         self._ready_event = threading.Event()
         self._ready_result = None
         self._target_pid = 0
+        self._log_offset = error_log.log_size()
         self.server = StateServer(
             on_ready=self._on_ready,
             on_message=self._on_message,
@@ -48,6 +49,7 @@ class InjectController:
                 raise
         for name, exc in self.registry.load_errors:
             text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            error_log.append_error("host", f"load:{name}\n{text}")
             self._emit({"event": "error", "text": text})
 
     def _emit(self, event: dict):
@@ -63,6 +65,8 @@ class InjectController:
         self._emit({"event": "state", "state": state})
 
     def _status(self, text: str, level: str = "neutral"):
+        if level == "error":
+            error_log.append_error("host", text)
         self._emit({"event": "status", "text": text, "level": level})
 
     def _reset_ready(self):
@@ -88,6 +92,7 @@ class InjectController:
                     self._target_pid = pid
                     self.state = self.registry.normalize_state(msg.get("state"))
                     self.connected = True
+                    self._log_offset = error_log.log_size()
             if rejected:
                 self._status(
                     f"连接被拒绝：对端 PID 不匹配（期望 {rejected}，收到 {pid}）", "error")
@@ -109,18 +114,12 @@ class InjectController:
         self._reset_ready()
         self._emit_phase("idle")
         self._emit_state()
-        if os.path.exists(config.NATIVE_AV_FILE):
+        if error_log.native_av_since(self._log_offset):
             self._status(
-                f"目标进程已退出：检测到 native AV（详情已保存到 {config.NATIVE_AV_FILE}）",
+                f"目标进程已退出：检测到 native AV（详情已保存到 {config.ERROR_LOG_FILE}）",
                 "error")
         else:
             self._status("连接已断开", "error")
-
-    def _clear_native_av(self):
-        try:
-            os.remove(config.NATIVE_AV_FILE)
-        except OSError:
-            pass
 
     def _hotkey_active(self, foreground_pid: int) -> bool:
         if not foreground_pid:
@@ -224,7 +223,7 @@ class InjectController:
                 return
             self._status(f"PID {pid} · 注入中", "neutral")
             self._reset_ready()
-            self._clear_native_av()
+            self._log_offset = error_log.log_size()
             try:
                 module = swh_inject.inject(
                     pid, config.BOOT_DLL, config.READY_EVENT_FMT, config.LOADED_EVENT_FMT)
@@ -233,6 +232,11 @@ class InjectController:
                 return
             except Exception as exc:
                 self._status(f"注入失败: {exc}", "error")
+                return
+            boot_error = error_log.find_boot_error(
+                error_log.read_since(self._log_offset), pid)
+            if boot_error:
+                self._status(f"初始化失败: {boot_error}", "error")
                 return
             self._ready_event.wait(2.5)
             with self._lock:

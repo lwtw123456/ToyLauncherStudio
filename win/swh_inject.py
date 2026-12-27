@@ -29,10 +29,6 @@ class AlreadyLoadedError(RuntimeError):
     """目标进程内已经存在已启动的 boot 载荷。"""
 
 
-class BootPayloadError(RuntimeError):
-    """目标进程中的 boot 或载荷初始化失败。"""
-
-
 def _ptr_int(value):
     return int(ffi.cast("uintptr_t", value)) if value else 0
 
@@ -145,36 +141,12 @@ def payload_loaded(pid: int, loaded_event_fmt: str) -> bool:
     return True
 
 
-def boot_status_path(boot_dll, pid: int) -> Path:
-    """boot 失败状态文件路径，与 native/python_bootstrap.cpp 中的约定一致。"""
-    return Path(str(Path(boot_dll)) + f".status.{pid}")
-
-
-def _read_boot_error(status_path: Path) -> str:
-    try:
-        text = status_path.read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        text = ""
-    return text or "未知 boot 初始化错误"
-
-
 def inject(pid: int, boot_dll, ready_event_fmt: str, loaded_event_fmt: str | None = None):
-    """对 pid 做一次 SWH 注入；检查已有载荷和初始化失败状态后执行注入。"""
+    """对 pid 做一次 SWH 注入；检查已有载荷后执行注入。"""
     boot_path = Path(boot_dll)
-    status_path = boot_status_path(boot_path, pid)
     if loaded_event_fmt and payload_loaded(pid, loaded_event_fmt):
-        if status_path.exists():
-            raise BootPayloadError(
-                f"目标进程载荷启动失败: {_read_boot_error(status_path)}；请重启目标进程")
         raise AlreadyLoadedError("目标进程已存在载荷，等待现有载荷自动连接")
-    if status_path.exists():
-        try:
-            status_path.unlink()
-        except OSError:
-            pass
     swh_inject(pid, boot_path, ready_event_fmt)
-    if status_path.exists():
-        raise BootPayloadError(f"载荷初始化失败: {_read_boot_error(status_path)}")
     return {"name": boot_path.name}
 
 

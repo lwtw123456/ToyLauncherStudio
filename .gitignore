@@ -12,6 +12,7 @@ __pycache__/
 .bridge.json
 .status.*
 native_av.txt
+/logs/
 
 # IDE / OS
 .vscode/

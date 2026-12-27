@@ -15,7 +15,7 @@ for _p in (HERE, CORE):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from host import capability, config
+from host import capability, config, error_log
 from host.bridge import StateClient
 from payload import main_thread
 from win.winffi import ffi
@@ -423,6 +423,7 @@ class RuntimeContext:
         if text == self._last_error and now - self._last_error_time < 5.0:
             return
         self._last_error, self._last_error_time = text, now
+        error_log.append_error("python", f"{where}\n{text}")
         if self._client is not None:
             self._client.send_error(text)
         elif len(self._pending_errors) < 5:
@@ -437,9 +438,7 @@ def _format_traceback(where, exc):
 
 
 def _write_boot_status(error):
-    path = f"{config.BOOT_DLL}.status.{os.getpid()}"
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(error)
+    error_log.append_boot_error(error)
 
 
 def _send_failure(client, error):

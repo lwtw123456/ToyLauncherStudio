@@ -1,5 +1,5 @@
 /*
- * native_av.cpp - 目标进程全局 VEH：捕获 ACCESS_VIOLATION 并将异常现场写入固定文件。
+ * native_av.cpp - 目标进程全局 VEH：捕获 ACCESS_VIOLATION 并将异常现场追加到统一错误日志。
  * 仅在 VEH 内做寄存器复制与无堆分配格式化，不调用 Python；写入后让进程按原流程退出。
  */
 #include "native_av.h"
@@ -95,7 +95,7 @@ void BuildReport(TextBuffer& out, const EXCEPTION_POINTERS* info) {
     const EXCEPTION_RECORD* record = info->ExceptionRecord;
     const CONTEXT* context = info->ContextRecord;
 
-    AppendText(out, "ToyLauncher native AV\n");
+    AppendText(out, "\nToyLauncher native AV\n");
     AppendText(out, "pid=");
     AppendDec(out, ::GetCurrentProcessId());
     AppendChar(out, '\n');
@@ -192,8 +192,9 @@ LONG CALLBACK NativeAvHandler(PEXCEPTION_POINTERS info) {
     TextBuffer out{g_report, kReportCapacity, 0};
     BuildReport(out, info);
 
-    HANDLE file = ::CreateFileW(g_report_path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE file = ::CreateFileW(g_report_path, FILE_APPEND_DATA,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
         ::WriteFile(file, g_report, static_cast<DWORD>(out.size), &written, nullptr);
@@ -215,9 +216,6 @@ void NativeAvInstall(const wchar_t* path, uintptr_t main_module_base) {
         }
     }
     g_report_path[index] = L'\0';
-    if (g_report_path[0] != L'\0') {
-        ::DeleteFileW(g_report_path);
-    }
     if (g_veh_handle == nullptr) {
         g_veh_handle = ::AddVectoredExceptionHandler(1, NativeAvHandler);
     }

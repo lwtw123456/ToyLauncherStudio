@@ -1,7 +1,7 @@
 /*
  * python_bootstrap.cpp - SWH (SetWinEventHook INCONTEXT) 注入的通用 Python 载荷宿主。
  * Boot 线程从 ROOT\.runtime 加载 python3xx.dll，同步执行 ROOT\payload\runtime.py，释放 GIL 后置完成事件。
- * 启动前置失败时写入同目录 .status.<pid> 并触发 Ready，供 Host 读取真实失败原因。
+ * 启动前置失败时追加写入 ROOT\logs\error.log 并触发 Ready，供 Host 读取真实失败原因。
  */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -135,17 +135,22 @@ void SignalReady(const std::wstring& ready_event) {
     }
 }
 
-void FailBoot(const std::wstring& status_path, const std::wstring& message) {
-    const std::string data = WideToUtf8(message);
-    if (!data.empty()) {
-        HANDLE file = ::CreateFileW(status_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE) {
-            DWORD written = 0;
-            ::WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
-            ::CloseHandle(file);
-        }
+void AppendUtf8File(const std::wstring& path, const std::string& data) {
+    HANDLE file = ::CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        ::WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
+        ::CloseHandle(file);
     }
+}
+
+void FailBoot(const std::wstring& log_path, const std::wstring& message) {
+    const std::string line = "\n[ToyLauncher boot error] pid=" +
+                             std::to_string(::GetCurrentProcessId()) + " " +
+                             WideToUtf8(message) + "\n";
+    AppendUtf8File(log_path, line);
     SignalReady(kReadyEvent);
 }
 
@@ -167,16 +172,16 @@ DWORD WINAPI Boot(LPVOID) {
         return 0;
     }
 
-    const std::wstring module_path = ModulePath(g_self_module);
     const std::wstring dll_dir = DirOfModule(g_self_module);
-    const std::wstring status_path = module_path + L".status." + std::to_wstring(pid);
     const std::wstring root_dir = ParentDir(dll_dir);
-    const std::wstring native_av_path = root_dir + L"\\native_av.txt";
-    NativeAvInstall(native_av_path.c_str(),
+    const std::wstring log_dir = root_dir + L"\\logs";
+    const std::wstring log_path = log_dir + L"\\error.log";
+    ::CreateDirectoryW(log_dir.c_str(), nullptr);
+    NativeAvInstall(log_path.c_str(),
                     reinterpret_cast<uintptr_t>(::GetModuleHandleW(nullptr)));
     auto fail_boot = [&](const std::wstring& message) -> DWORD {
         ::CloseHandle(booting);
-        FailBoot(status_path, message);
+        FailBoot(log_path, message);
         return 0;
     };
 
