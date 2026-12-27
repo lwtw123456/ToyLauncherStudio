@@ -101,7 +101,7 @@ class LauncherWindow:
             title_box, text="ToyLauncher", style="Sidebar.Strong.TLabel",
             font=theme.font(self.root, 12, True)
         ).pack(anchor="w")
-        ttk.Label(title_box, text="2.0", style="Sidebar.Muted.TLabel").pack(anchor="w", pady=(1, 0))
+        ttk.Label(title_box, text="1.0", style="Sidebar.Muted.TLabel").pack(anchor="w", pady=(1, 0))
         widgets.divider(self.sidebar, bg=ui.PALETTE["border"]).pack(
             side="top", fill="x", padx=16, pady=(2, 10), before=first_button
         )
