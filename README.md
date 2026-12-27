@@ -1,8 +1,6 @@
 # ToyLauncherStudio
 
-轻量级的、面向 Windows 原生程序的 Python 动态插桩框架：把原本开发体验相当糟糕的底层编程工作，变成日常写 Python 的体验。
-
-启动器 GUI、进程注入与目标进程内 Hook 串成一条通用链路。目标程序与具体功能都可替换；仓库内置的三个《原神》功能只用于演示链路完整可用。
+面向 Windows 原生程序的 Python 动态插桩框架：启动器 GUI、SWH 注入与目标进程内 Python 运行时。
 
 ## 定位
 
@@ -40,75 +38,46 @@
 
 当前适配国服 7.3 版本，部分特征码来自芙芙启动器。以后如果有空的话，可以继续维护。
 
-## 架构
-
-```text
-ToyLauncherStudio/
-├─ main.py                     GUI 入口
-├─ app/                        tkwebui 界面、主题、设置页与对话框
-├─ host/                       注入控制器、能力注册表、本地状态桥接与目标配置
-├─ win/                        Win32 / cffi 封装、winmem、SWH 注入
-├─ native/                     C++ 源码：python_bootstrap、safetyhook_c
-├─ payload/
-│  ├─ runtime.py               目标进程内通用运行时（ctx）
-│  ├─ main_thread.py           目标窗口线程任务调度
-│  ├─ safetyhook_c.py          共享 Hook 与 cffi Hook 封装
-│  └─ features/                插桩功能模块（演示功能在此）
-├─ third_party/safetyhook/     safetyhook + Zydis
-└─ CMakeLists.txt / build.bat  native 构建与打包脚本
-```
-
-## 写一个功能
-
-在 `payload/features/` 中新建 `.py` 文件，实现 `register` / `summary` / `setup` 即被自动发现：
-
-```python
-def register(registry):
-    registry.add_feature("my_toggle", "我的功能", section="演示")
-    registry.add_value("my_value", "int", "数值", section="演示", default=1)
-
-
-def summary(state):
-    return "我的功能" if state.get("my_toggle") else ""
-
-
-def setup(ctx):
-    addr = ctx.resolve(MY_SIGNATURE)
-
-    @ctx.inline_hook(addr, "void (*)(void *)", start_disabled=True)
-    def on_call(self_ptr):
-        return on_call.original(self_ptr)
-
-    ctx.bind_toggle("my_toggle", on_call)
-
-
-# 需要目标窗口线程执行时：
-value = ctx.run_on_main_thread(lambda: ...)
-```
-
-## 第三方库
-
-- **safetyhook**：提供底层 inline / Mid Hook 能力，经 `safetyhook_c.dll` 暴露为 C ABI。
-- **cffi**：Win32 API、内存读写与 Hook 函数指针声明的 ABI 绑定。
-- **tkwebui**：GUI 界面库，基于 Tkinter 提供现代化外观与组件。
-
 ## 构建
 
-**打包需要 Python**，命令行准备依赖：
+准备 Python 依赖：
 
 ```powershell
 pip install cffi tkwebui packgo
 ```
 
-native 部分另需 Windows x64 与 MSVC（CMake 3.20+）。依赖就绪后执行：
+native 构建需要 Windows x64、MSVC 与 CMake 3.20+。执行：
 
 ```powershell
 .\build.bat
 ```
+
+`build.bat` 完成 CMake 构建、PackGo 打包到 `dist\ToyLauncher`，并清理 `build`；打包阶段直接调用 PATH 中的 `python` 与 `packgo`，依赖缺失时报错。
+
+## 目录
+
+| 路径 | 内容 |
+| --- | --- |
+| `main.py` | GUI 入口 |
+| `app/` | tkwebui 界面与主题 |
+| `host/` | 注入控制器、能力注册表、桥接与目标配置 |
+| `win/` | Win32/cffi 封装、`winmem` 与 SWH 注入 |
+| `payload/` | 目标进程内运行时、主线程调度、Hook 与功能模块 |
+| `native/` | `python_bootstrap`、`safetyhook_c` 原生源码 |
+| `docs/DEVELOPMENT.md` | 开发 API 文档 |
+
+## 开发
+
+API 文档见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+
+## 第三方库
+
+- safetyhook（经 `safetyhook_c.dll` 暴露 C ABI）
+- cffi
+- tkwebui
 
 ## 许可
 
 MIT License，详见 [LICENSE](LICENSE)。
 
 第三方 `third_party/safetyhook`（含 Zydis）采用 Boost Software License 1.0，详见 [third_party/safetyhook/LICENSE](third_party/safetyhook/LICENSE)。
-

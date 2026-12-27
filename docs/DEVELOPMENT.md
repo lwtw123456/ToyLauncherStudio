@@ -1,0 +1,254 @@
+# ToyLauncherStudio 功能开发 API
+
+## 功能模块
+
+路径：`payload/features/<name>.py`。
+
+```python
+ORDER: int = 100
+
+def register(registry: CapabilityRegistry) -> None: ...
+def setup(ctx: RuntimeContext) -> None: ...
+def summary(state: dict) -> str | None: ...
+def validate(state: dict) -> str | None: ...
+```
+
+- `register` 必需；`setup`、`summary`、`validate` 可选。
+- 文件名不以下划线开头；模块按 `(ORDER, 文件名)` 升序加载。
+- `summary(state)` 返回非空文本时拼入状态摘要；`validate(state)` 返回非空字符串时拒绝该状态。
+- 所有模块的 `setup(ctx)` 完成后，再统一激活 setup 期间延迟的 Hook/订阅开关。
+
+## 注册能力
+
+```python
+registry.add_feature(
+    cap_id, label, *, group="功能", section="", hint="",
+    short_label="", default=False,
+)
+
+registry.add_value(
+    cap_id, value_type, label, *, default=None, options=None,
+    group="功能", section="", hint="",
+    minimum=None, maximum=None, step=None,
+)
+
+registry.add_select(
+    cap_id, label, options, *, default=None,
+    group="功能", section="", hint="",
+)
+
+registry.add_action(
+    cap_id, label, *, group="功能", section="", hint="",
+    short_label="", confirm_title="", confirm_message="", danger=False,
+)
+```
+
+| 名称 | 说明 |
+| --- | --- |
+| `cap_id` | 状态键或动作 id；不可重复，重复抛出 `ValueError` |
+| `label` | 界面显示名称 |
+| `value_type` | `int`、`float`、`string`、`select` |
+| `group` / `section` | 界面分组与分区 |
+| `hint` | 控件提示文本 |
+| `short_label` | 状态摘要使用的短名称 |
+| `options` | `select` 选项：`Mapping`、字符串序列或 `(value, label)` 序列 |
+| `default` | 默认状态；`select` 默认值必须是选项值 |
+| `minimum` / `maximum` / `step` | 数值范围与步进 |
+| `confirm_title` / `confirm_message` / `danger` | 动作确认文案与危险标记 |
+
+- `add_feature` 创建布尔状态键，默认 `False`。
+- `add_value` 创建状态键；数值在状态归一化时按 `minimum`/`maximum` 截断。
+- `add_action` 创建一次性动作，不进入状态字典。
+- `summary(state)` 全为空时，摘要回退为已开启功能的 `short_label` 或 `label`。
+
+## RuntimeContext
+
+```python
+ctx.target                 # TargetSpec: exe_name, window_title
+ctx.module                 # 目标模块名 target.exe_name
+ctx.state                  # dict: 当前完整状态
+```
+
+### 状态与特征码
+
+```python
+ctx.resolve(sig) -> int
+ctx.add_state_listener(listener) -> None
+ctx.register_action(action_id, handler) -> None
+ctx.report_error(where, exc) -> None
+```
+
+| 接口 | 说明 |
+| --- | --- |
+| `resolve(sig)` | 在目标模块可执行区域查找特征码并缓存；未命中抛出 `RuntimeError` |
+| `add_state_listener(listener)` | 状态更新后调用无参 `listener()`；异常上报到 `state_listener` |
+| `register_action(action_id, handler)` | 注册动作处理器 `handler(ctx)`，响应 `add_action` 注册的动作 |
+| `report_error(where, exc)` | 将完整 traceback 经桥接回传到 GUI |
+
+`ctx.state` 在每次状态同步时整体替换。Hook 回调运行在游戏线程；状态监听器运行在桥接接收线程；在 Hook 回调内读取 `ctx.state`，不要原地修改。
+
+### Hook 装饰器
+
+```python
+@ctx.inline_hook(target_addr, signature, *, start_disabled=False)
+def detour(*args):
+    return detour.original(*args)
+
+@ctx.mid_hook(target_addr, *, start_disabled=False)
+def mid_detour(hook_ctx):
+    ...
+```
+
+- `inline_hook`：`signature` 为 C 函数指针声明，如 `"void (*)(void *, float)"`。
+- `mid_hook`：回调参数为 `ShContext *`。
+- 返回的 Hook 对象会自动保活，并带有：
+
+```python
+hook.original(*args)   # 仅 inline hook
+hook.enable()
+hook.disable()
+hook.enabled()
+hook.remove()
+```
+
+- `setup` 阶段调用 `enable()`、`disable()`、`remove()` 会延迟到所有模块 `setup` 完成后生效；`start_disabled=True` 表示默认不启用。
+- `inline_hook` 回调抛出异常时上报 `inline:<函数名>`，随后调用 `.original(*args)`；回退也失败时上报 `inline_fallback:<函数名>`，并返回按 `signature` 推导的安全零值。
+- `mid_hook` 回调抛出异常时上报 `mid:<函数名>`。
+
+### `ShContext`
+
+`mid_hook` 回调收到的 cffi 结构体：
+
+```python
+xmm: ShXmm[16]     # 视图: u8[16], u16[8], u32[4], u64[2], f32[4], f64[2]
+rflags, r15, r14, r13, r12, r11, r10, r9, r8
+rdi, rsi, rdx, rcx, rbx, rax, rbp, rsp
+trampoline_rsp, rip
+```
+
+### 共享 Hook
+
+```python
+hub = ctx.shared_inline(name, target, signature)
+hub = ctx.shared_mid(name, target)
+
+sub = ctx.subscribe(hub, name, handler, *, enabled=False)
+```
+
+`target` 为地址或返回地址的无参可调用对象。`ctx.subscribe` 自动保活订阅，并将异常上报到 `shared:<订阅名>`。
+
+inline 订阅者：
+
+```python
+def handler(next_fn, *args):
+    return next_fn(*args)
+```
+
+- 必须调用 `next_fn(*args)` 才能继续下游订阅者与原始函数。
+- 不调用 `next_fn` 时，当前返回值直接作为 Hook 返回值。
+- 回调中调用 `next_fn` 后再抛出异常时，返回已经算出的下游结果，不重复调用下游和原始函数。
+
+Mid 订阅者：
+
+```python
+def handler(hook_ctx):
+    ...
+```
+
+- 按订阅顺序调用，直接修改 `hook_ctx` 中的寄存器/XMM 字段。
+
+订阅者与容错：
+
+```python
+sub.enable()
+sub.disable()
+sub.set_active(active)
+sub.close()
+sub.is_active
+```
+
+- 同一地址可被多个功能共享；首个订阅者激活时创建并启用物理 Hook，最后一个活跃订阅者通过 `disable()`/`close()` 停用时停用物理 Hook。
+- 订阅异常被隔离，不向目标线程传播；连续 3 次异常后该订阅者自动停用。
+- 同地址混用 inline 与 mid 共享 Hook 抛出 `HookConflictError`；同地址 inline 签名不一致抛出 `SharedHookError`。
+
+### 状态联动
+
+```python
+ctx.bind_toggle(key, *handles) -> None
+```
+
+将 `ctx.state[key]` 绑定到一组 Hook/订阅对象的启停；状态变化时调用每个 handle 的 `enable()` 或 `disable()`，异常上报到 `hook:<名称>`。
+
+### 窗口线程任务
+
+```python
+result = ctx.run_on_main_thread(task, timeout_ms=2000)
+```
+
+- 将无参可调用 `task` 投递到目标顶层窗口所属线程执行，并同步返回结果。
+- 调用线程已经是目标窗口线程时直接执行。
+- 同一时间仅允许一个任务排队或执行。
+- 失败抛出 `payload.main_thread.MainThreadError`，`code` 为 `unavailable`、`busy` 或 `timeout`。
+- `task` 自身的异常在调用线程重新抛出。
+
+## cffi
+
+```python
+from win.winffi import ffi
+```
+
+共享 `cffi.FFI` 实例，用于函数指针转换、结构体声明与 cffi 内存操作。
+
+```python
+fn = ffi.cast("void (*)(int)", addr)
+```
+
+## 内存与补丁
+
+```python
+from win.winmem import (
+    PatchError, module_base, find, scan,
+    is_readable, read_bytes, write_bytes, patch,
+)
+```
+
+```python
+module_base(name=None) -> int
+find(sig, module=None, executable_only=False) -> int | None
+scan(sig, module=None, executable_only=False) -> list[int]
+is_readable(address, size) -> bool
+read_bytes(address, size) -> bytes
+write_bytes(address, data) -> bool
+patch(address, replacement, *, enable=True) -> _Patch
+```
+
+| 接口 | 说明 |
+| --- | --- |
+| `module_base(name)` | 返回已加载模块基址；`None` 为主模块；未找到返回 `0` |
+| `find(sig, ...)` | 返回地址升序的首个命中地址；未命中返回 `None` |
+| `scan(sig, ...)` | 返回全部命中地址，升序去重 |
+| `is_readable(address, size)` | 地址范围是否可安全读取 |
+| `read_bytes(address, size)` | 读取内存；失败抛出 `PatchError` |
+| `write_bytes(address, data)` | 写入内存并处理页保护与指令缓存；返回是否成功 |
+| `patch(address, replacement, *, enable=True)` | 创建可启停、可还原的补丁对象 |
+
+- `sig` 支持空格分隔或连续 hex 字符串，以及 bytes；字符串支持 `?`/`??` 与 `4?` 半字节通配。
+- `module` 支持模块名或模块基址；`None` 扫描全部可读区域。
+- `replacement` 支持 bytes-like 或空格分隔的 hex 字符串。
+
+补丁对象：
+
+```python
+p.enable() -> bool
+p.disable() -> bool
+p.enabled -> bool
+p.address -> int
+p.size -> int
+
+with patch(address, replacement):
+    ...
+```
+
+- `enable()` 写入替换字节；`disable()` 写回原始字节。
+- `with patch(...)` 进入时启用，退出时自动还原。
+- 创建失败时：参数非法抛出 `ValueError`，内存不可读/跨区域/启用失败抛出 `PatchError`。
