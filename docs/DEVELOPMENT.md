@@ -84,11 +84,11 @@ registry.add_action(
 | `confirm_title` / `confirm_message` / `danger` | 动作确认文案与危险标记 |
 | `hotkey` | 宿主侧热键，仅 `feature` 和 `action` 支持，例如 `Ctrl+F6`、`F7` |
 
-- `add_feature` 创建布尔状态键，默认 `False`。
-- `add_value` 创建状态键；数值在状态归一化时按 `minimum`/`maximum` 截断，默认值与范围在注册时校验，`int` 不接受浮点输入。
-- `add_action` 创建一次性动作，不进入状态字典；`danger=True` 时必须提供 `confirm_message`，否则注册失败。
+- `add_feature` 创建布尔状态键，默认 `False`，`default` 必须是布尔值。
+- `add_value` 创建状态键；数值在状态归一化时按 `minimum`/`maximum` 截断，默认值与范围在注册时校验，`int` 不接受布尔值和浮点输入，`float` 不接受布尔值。
+- `add_action` 创建一次性动作，不进入状态字典；`danger=True` 时必须提供 `confirm_message`，否则注册失败；需要确认的动作不能绑定 `hotkey`。
 - `summary(state)` 全为空时，摘要回退为已开启功能的 `short_label` 或 `label`。
-- 热键由宿主轮询检测，不注册系统热键；前台窗口属于目标进程且已连接，或属于宿主进程时触发。功能热键在按下时切换布尔状态，动作热键在按下时触发动作。支持 `Ctrl`、`Alt`、`Shift`、`Win` 修饰键，以及字母、数字、`F1`~`F24`、`Space`、`Tab`、`Enter`、`Esc`、`Backspace`、`Insert`、`Delete`、`Home`、`End`、`PageUp`、`PageDown`、方向键。
+- 热键由宿主轮询检测，不注册系统热键；前台窗口属于宿主进程或已连接的目标进程时触发。功能热键在已连接时切换布尔状态，动作热键在已连接时触发动作；需要确认的动作不能绑定热键。支持 `Ctrl`、`Alt`、`Shift`、`Win` 修饰键，以及字母、数字、`F1`~`F24`、`Space`、`Tab`、`Enter`、`Esc`、`Backspace`、`Insert`、`Delete`、`Home`、`End`、`PageUp`、`PageDown`、方向键。
 
 ## RuntimeContext
 

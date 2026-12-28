@@ -121,10 +121,12 @@ class CapabilityRegistry:
 
     def add_feature(self, cap_id, label, *, group="功能", section="", hint="",
                     short_label="", default=False, hotkey=""):
+        if not isinstance(default, bool):
+            raise ValueError(f"{cap_id}: 默认值必须是布尔值")
         self._add(Capability(
             id=cap_id, kind=KIND_FEATURE, value_type="bool", label=label,
             group=group, section=section, hint=hint, short_label=short_label,
-            default=bool(default), hotkey=str(hotkey or "")))
+            default=default, hotkey=str(hotkey or "")))
 
     def add_value(self, cap_id, value_type, label, *, default=None, options=None,
                   group="功能", section="", hint="", minimum=None, maximum=None, step=None):
@@ -167,6 +169,8 @@ class CapabilityRegistry:
                    hotkey=""):
         if danger and not str(confirm_message or "").strip():
             raise ValueError(f"{cap_id}: danger=True 时必须提供 confirm_message")
+        if hotkey and str(confirm_message or ""):
+            raise ValueError(f"{cap_id}: 需要确认的动作不能绑定快捷键")
         self._add(Capability(
             id=cap_id, kind=KIND_ACTION, value_type="", label=label,
             group=group, section=section, hint=hint, short_label=short_label,
@@ -217,6 +221,8 @@ class CapabilityRegistry:
             except (TypeError, ValueError, OverflowError):
                 return None, self._number_error(cap, "整数")
             return self._clamp(cap, value), None
+        if isinstance(raw, bool):
+            return None, self._number_error(cap, "数值")
         try:
             value = float(raw)
         except (TypeError, ValueError, OverflowError):

@@ -184,11 +184,9 @@ class InjectController:
         if not foreground_pid:
             return False
         with self._lock:
-            if self._closed:
+            if self._closed or not self.connected:
                 return False
-            if foreground_pid == os.getpid():
-                return True
-            return bool(self.connected and foreground_pid == self._target_pid)
+            return foreground_pid in (os.getpid(), self._target_pid)
 
     def _dispatch_hotkey(self, cap_id: str):
         cap = self.registry.get(cap_id)
@@ -197,9 +195,11 @@ class InjectController:
                 return
             connected = self.connected
             active = bool(self.state.get(cap_id))
+        if not connected:
+            return
         if cap.kind == capability.KIND_FEATURE:
             self.set_value(cap_id, not active)
-        elif cap.kind == capability.KIND_ACTION and connected:
+        elif cap.kind == capability.KIND_ACTION:
             self.run_action(cap_id)
 
     def _push_locked(self, prefix: str) -> bool:
