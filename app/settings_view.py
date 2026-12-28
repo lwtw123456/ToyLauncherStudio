@@ -18,7 +18,7 @@ def _format_value(cap, value):
             return str(value)
     if cap.value_type == "float":
         try:
-            return f"{float(value):g}"
+            return str(float(value))
         except (TypeError, ValueError):
             return str(value)
     return "" if value is None else str(value)
@@ -92,13 +92,16 @@ class CapabilityRow(ttk.Frame):
             self._value = result
 
     def _entry_commit(self, _event=None):
-        result = self.on_change(self.cap.id, self.var.get())
+        raw = self.var.get()
+        if raw == _format_value(self.cap, self._value):
+            return
+        result = self.on_change(self.cap.id, raw)
         if result is None:
             self.var.set(_format_value(self.cap, self._value))
             return
         self._value = result
         text = _format_value(self.cap, result)
-        if self.var.get() != text:
+        if raw != text:
             self.var.set(text)
 
     def set_enabled(self, enabled):
@@ -112,6 +115,10 @@ class CapabilityRow(ttk.Frame):
 
     def apply_state(self, state):
         value = state.get(self.cap.id, self.cap.default)
+        if self.cap.kind == "value" and self.cap.value_type != "select":
+            if self.widget.focus_get() is self.widget and self.var.get() != _format_value(self.cap, self._value):
+                self._value = value
+                return
         self._value = value
         if self.cap.kind == "feature":
             self.var.set(bool(value))

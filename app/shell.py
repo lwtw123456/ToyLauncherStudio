@@ -3,17 +3,21 @@ from __future__ import annotations
 
 import queue
 import tkinter as tk
+import traceback
 from collections import deque
 from datetime import datetime
 from tkinter import ttk
 
 import tkwebui as ui
 
+from host import error_log
+
 from . import theme, widgets
 from .dialogs import TracebackDialog, confirm
 from .settings_view import SectionCardView
 
 SIDEBAR_WIDTH = 236
+EVENT_BATCH_LIMIT = 64
 ICON_CYCLE = ("text", "speed", "navigation", "layers", "controls", "settings", "list", "timer", "chart", "folder")
 
 
@@ -198,8 +202,13 @@ class LauncherWindow:
     def _poll_presence(self):
         if self._closing:
             return
-        self._refresh_action_button()
-        self._presence_job = self.root.after(1000, self._poll_presence)
+        try:
+            self._refresh_action_button()
+        except Exception:
+            error_log.append_error("gui", f"presence\n{traceback.format_exc()}")
+        finally:
+            if not self._closing:
+                self._presence_job = self.root.after(1000, self._poll_presence)
 
     def _apply_state(self, state):
         features = [cap for cap in self.controller.registry.items if cap.kind == "feature"]
@@ -256,11 +265,19 @@ class LauncherWindow:
         if self._closing:
             return
         try:
-            while True:
-                self._handle_event(self.events.get_nowait())
-        except queue.Empty:
-            pass
-        self._poll_job = self.root.after(50, self._poll)
+            for _ in range(EVENT_BATCH_LIMIT):
+                try:
+                    event = self.events.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle_event(event)
+                except Exception:
+                    kind = event.get("event") if isinstance(event, dict) else type(event).__name__
+                    error_log.append_error("gui", f"event={kind}\n{traceback.format_exc()}")
+        finally:
+            if not self._closing:
+                self._poll_job = self.root.after(50, self._poll)
 
     def close(self):
         if self._closing:
@@ -272,5 +289,4 @@ class LauncherWindow:
         if self._presence_job is not None:
             self.root.after_cancel(self._presence_job)
             self._presence_job = None
-        self.controller.close()
         self.root.destroy()

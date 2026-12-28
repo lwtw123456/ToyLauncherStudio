@@ -58,6 +58,22 @@ class Capability:
     hotkey: str = ""
 
 
+def _validate_number(cap_id, value_type, value, field):
+    word = "整数" if value_type == "int" else "数值"
+    if isinstance(value, bool):
+        raise ValueError(f"{cap_id}: {field}必须是{word}")
+    if value_type == "int":
+        if not isinstance(value, int):
+            raise ValueError(f"{cap_id}: {field}必须是整数")
+        return value
+    if not isinstance(value, (int, float)):
+        raise ValueError(f"{cap_id}: {field}必须是数值")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{cap_id}: {field}必须是有限数值")
+    return number
+
+
 def _normalize_options(options):
     if isinstance(options, Mapping):
         entries = list(options.items())
@@ -121,8 +137,21 @@ class CapabilityRegistry:
             default = allowed[0] if default is None else str(default)
             if default not in allowed:
                 raise ValueError(f"{cap_id}: 默认值不在选项中: {default}")
+        elif value_type in ("int", "float"):
+            if minimum is not None:
+                minimum = _validate_number(cap_id, value_type, minimum, "minimum")
+            if maximum is not None:
+                maximum = _validate_number(cap_id, value_type, maximum, "maximum")
+            if minimum is not None and maximum is not None and minimum > maximum:
+                raise ValueError(f"{cap_id}: minimum 不能大于 maximum")
+            if default is None:
+                default = 0 if value_type == "int" else 0.0
+            default = _validate_number(cap_id, value_type, default, "默认值")
+            if ((minimum is not None and default < minimum)
+                    or (maximum is not None and default > maximum)):
+                raise ValueError(f"{cap_id}: 默认值超出范围: {default}")
         elif default is None:
-            default = {"int": 0, "float": 0.0, "string": ""}[value_type]
+            default = ""
         self._add(Capability(
             id=cap_id, kind=KIND_VALUE, value_type=value_type, label=label,
             group=group, section=section, hint=hint, default=default,
@@ -136,6 +165,8 @@ class CapabilityRegistry:
     def add_action(self, cap_id, label, *, group="功能", section="", hint="",
                    short_label="", confirm_title="", confirm_message="", danger=False,
                    hotkey=""):
+        if danger and not str(confirm_message or "").strip():
+            raise ValueError(f"{cap_id}: danger=True 时必须提供 confirm_message")
         self._add(Capability(
             id=cap_id, kind=KIND_ACTION, value_type="", label=label,
             group=group, section=section, hint=hint, short_label=short_label,
@@ -160,7 +191,17 @@ class CapabilityRegistry:
         if cap.kind == KIND_ACTION:
             return None, f"{cap.label}是动作，不能作为状态设置"
         if cap.kind == KIND_FEATURE:
-            return bool(raw), None
+            if isinstance(raw, bool):
+                return raw, None
+            if isinstance(raw, (int, float)) and raw in (0, 1):
+                return bool(raw), None
+            if isinstance(raw, str):
+                value = raw.strip().lower()
+                if value in ("true", "1", "on", "yes"):
+                    return True, None
+                if value in ("false", "0", "off", "no", ""):
+                    return False, None
+            return None, f"{cap.label}需要是布尔值"
         if cap.value_type == "string":
             return ("" if raw is None else str(raw)), None
         if cap.value_type == "select":
@@ -170,15 +211,15 @@ class CapabilityRegistry:
             return value, None
         if cap.value_type == "int":
             try:
-                if isinstance(raw, bool):
+                if isinstance(raw, (bool, float)):
                     raise ValueError
                 value = int(raw)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return None, self._number_error(cap, "整数")
             return self._clamp(cap, value), None
         try:
             value = float(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None, self._number_error(cap, "数值")
         if not math.isfinite(value):
             return None, self._number_error(cap, "数值")
