@@ -122,11 +122,22 @@ def module_base(name: str | None = None) -> int:
     return _ptr_int(handle)
 
 
+def _normalize_module(module) -> int:
+    if isinstance(module, int) and not isinstance(module, bool):
+        return module
+    if isinstance(module, str):
+        return module_base(module)
+    try:
+        return _ptr_int(module)
+    except (TypeError, ValueError) as exc:
+        raise TypeError(f"模块参数必须是模块名、模块基址或 HMODULE: {module!r}") from exc
+
+
 def _iter_regions(module=None, executable_only=False):
     """枚举可扫描区域，产出 (base, size)。"""
     hmod = None
     if module is not None:
-        hmod = module if isinstance(module, int) else module_base(module)
+        hmod = _normalize_module(module)
         if not hmod:
             raise ValueError(f"模块未加载: {module!r}")
     addr = 0

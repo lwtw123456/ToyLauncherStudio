@@ -24,6 +24,8 @@ class LauncherWindow:
         self.events = events
         self._closing = False
         self._poll_job = None
+        self._presence_job = None
+        self._phase = "idle"
         self._pages = {}
         self._current_page = None
         self._section_cards = {}
@@ -35,6 +37,7 @@ class LauncherWindow:
         self._build_pages()
         self._apply_initial_state()
         self._poll_job = self.root.after(50, self._poll)
+        self._presence_job = self.root.after(1000, self._poll_presence)
 
     def _collect_sections(self):
         order = []
@@ -77,7 +80,9 @@ class LauncherWindow:
         self.chrome = ui.WindowChrome(
             self.root,
             toolbar,
-            drag_widgets=(drag_region, self.title_label),
+            drag_widgets=(
+                toolbar, drag_region, self.title_label, *self.sidebar_brand_widgets
+            ),
             on_close=self.close,
             sidebar=self.sidebar,
         )
@@ -93,14 +98,18 @@ class LauncherWindow:
         first_button = self.sidebar.buttons[items[0][0]][0]
         brand = ttk.Frame(self.sidebar, style="Sidebar.TFrame", padding=(18, 16, 14, 10))
         brand.pack(side="top", fill="x", before=first_button)
-        widgets.LogoMark(brand, bg=ui.PALETTE["sidebar"]).pack(side="left")
+        logo = widgets.LogoMark(brand, bg=ui.PALETTE["sidebar"])
+        logo.pack(side="left")
         title_box = ttk.Frame(brand, style="Sidebar.TFrame")
         title_box.pack(side="left", padx=(10, 0))
-        ttk.Label(
+        title = ttk.Label(
             title_box, text="ToyLauncher", style="Sidebar.Strong.TLabel",
             font=theme.font(self.root, 12, True)
-        ).pack(anchor="w")
-        ttk.Label(title_box, text="1.0", style="Sidebar.Muted.TLabel").pack(anchor="w", pady=(1, 0))
+        )
+        title.pack(anchor="w")
+        version = ttk.Label(title_box, text="1.0", style="Sidebar.Muted.TLabel")
+        version.pack(anchor="w", pady=(1, 0))
+        self.sidebar_brand_widgets = (brand, logo, title_box, title, version)
         widgets.divider(self.sidebar, bg=ui.PALETTE["border"]).pack(
             side="top", fill="x", padx=16, pady=(2, 10), before=first_button
         )
@@ -158,22 +167,39 @@ class LauncherWindow:
         self.page_title.set(label)
 
     def _render_phase(self, phase):
+        self._phase = phase
         if phase == "attached":
             text, color = "已连接", theme.SUCCESS
             self.inject_btn.configure(text="已注入", state="disabled")
             enabled = True
-        elif phase == "injecting":
-            text, color = "注入中", theme.INFO
-            self.inject_btn.configure(text="注入中", state="disabled")
+        elif phase in ("starting", "injecting"):
+            label = "启动中" if phase == "starting" else "注入中"
+            text, color = label, theme.INFO
+            self.inject_btn.configure(text=label, state="disabled")
             enabled = False
         else:
             text, color = "未连接", theme.NEUTRAL
-            self.inject_btn.configure(text="注入", state="normal")
+            self._refresh_action_button()
             enabled = False
         self.card_phase.set_value(text, color)
         self.target_card.set_status(text, color)
         for card in self._section_cards.values():
             card.set_enabled(enabled)
+
+    def _refresh_action_button(self):
+        if self._phase != "idle":
+            return
+        label = "注入" if self.controller.target_running() else "启动"
+        if str(self.inject_btn.cget("text")) != label:
+            self.inject_btn.configure(text=label)
+        if str(self.inject_btn.cget("state")) != "normal":
+            self.inject_btn.configure(state="normal")
+
+    def _poll_presence(self):
+        if self._closing:
+            return
+        self._refresh_action_button()
+        self._presence_job = self.root.after(1000, self._poll_presence)
 
     def _apply_state(self, state):
         features = [cap for cap in self.controller.registry.items if cap.kind == "feature"]
@@ -243,5 +269,8 @@ class LauncherWindow:
         if self._poll_job is not None:
             self.root.after_cancel(self._poll_job)
             self._poll_job = None
+        if self._presence_job is not None:
+            self.root.after_cancel(self._presence_job)
+            self._presence_job = None
         self.controller.close()
         self.root.destroy()

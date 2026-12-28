@@ -104,6 +104,7 @@ _inline_states = {}
 _mid_states = {}
 _direct_inline = {}
 _direct_mid = {}
+_retired = []
 
 
 def _check_direct_address_locked(address, owner):
@@ -137,10 +138,11 @@ def _create_inline_hook(target_addr, cdecl, flags, fn):
 
     def remove():
         if fn._handle:
-            _lib.sh_inline_destroy(fn._handle)
+            if enabled():
+                disable()
+            _retired.append((fn._handle, fn._cb, fn.original, fn))
             fn._handle = None
             fn._cb = None
-            fn.original = None
 
     fn.enable, fn.disable, fn.enabled, fn.remove = enable, disable, enabled, remove
     return fn._handle
@@ -167,8 +169,7 @@ def inline_hook(target_addr: int, cdecl: str, flags: int = 0):
         def remove():
             with _address_lock:
                 raw_remove()
-                if _direct_inline.get(address) is handle:
-                    _direct_inline.pop(address, None)
+                _direct_inline.pop(address, None)
 
         fn.remove = remove
         return fn
@@ -199,7 +200,9 @@ def _create_mid_hook(target_addr, flags, fn):
 
     def remove():
         if fn._handle:
-            _lib.sh_mid_destroy(fn._handle)
+            if enabled():
+                disable()
+            _retired.append((fn._handle, fn._cb, fn))
             fn._handle = None
             fn._cb = None
 
@@ -225,8 +228,7 @@ def mid_hook(target_addr: int, flags: int = 0):
         def remove():
             with _address_lock:
                 raw_remove()
-                if _direct_mid.get(address) is handle:
-                    _direct_mid.pop(address, None)
+                _direct_mid.pop(address, None)
 
         fn.remove = remove
         return fn
@@ -256,6 +258,7 @@ class Subscriber:
         self.active = False
         self.faulted = False
         self.faults = 0
+        self._closed = False
 
     @property
     def is_active(self):
@@ -273,10 +276,7 @@ class Subscriber:
         return self.enable() if active else self.disable()
 
     def close(self):
-        try:
-            self.disable()
-        finally:
-            self.hub._remove_subscriber(self)
+        self.hub._close_subscriber(self)
         return self
 
 
@@ -312,9 +312,6 @@ class _HubBase:
             subscribers = self._subscribers
         for sub in subscribers:
             sub.close()
-        with self._lock:
-            if not self._subscribers:
-                self._release_state_locked()
 
     def _release_state_locked(self):
         state = self._state
@@ -325,14 +322,27 @@ class _HubBase:
             self._state = None
             if not state.hubs:
                 if self._state_map.get(state.address) is state:
-                    self._state_map.pop(state.address)
-                state.close_hook()
+                    self._state_map.pop(state.address, None)
+                try:
+                    state.close_hook()
+                finally:
+                    _retired.append(state)
 
     def _remove_subscriber(self, sub):
         with self._lock:
             self._subscribers = tuple(x for x in self._subscribers if x is not sub)
             if not self._subscribers:
                 self._release_state_locked()
+
+    def _close_subscriber(self, sub):
+        with self._lock:
+            if sub._closed:
+                return
+            sub._closed = True
+            try:
+                self._deactivate(sub, reset_faults=True)
+            finally:
+                self._remove_subscriber(sub)
 
     @property
     def subscribers(self):
@@ -354,6 +364,8 @@ class _HubBase:
 
     def _activate(self, sub):
         with self._lock:
+            if sub._closed:
+                raise RuntimeError(f"订阅已关闭: {sub.name}")
             sub.faulted = False
             sub.faults = 0
             if sub.active:
@@ -404,10 +416,8 @@ class _SharedStateBase:
         self.hubs = tuple(item for item in self.hubs if item is not hub)
 
     def close_hook(self):
-        hook = self.hook
-        if hook is not None:
-            self.hook = None
-            hook.remove()
+        if self.hook is not None:
+            self.disable_hook(f"{self.address:#x}")
 
     def _entries(self):
         entries = []
@@ -460,10 +470,6 @@ class _InlineSharedState(_SharedStateBase):
                 self.hook.disable()
             except Exception as exc:
                 raise SharedHookError(f"{label}: 停用 inline 钩子失败: {exc}") from exc
-
-    def close_hook(self):
-        super().close_hook()
-        self.original = None
 
     def dispatch(self, args):
         return self._invoke(self._entries(), 0, args)

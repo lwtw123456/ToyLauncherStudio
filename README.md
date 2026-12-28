@@ -1,6 +1,6 @@
 # ToyLauncherStudio
 
-面向 Windows 原生程序的 Python 动态插桩框架：启动器 GUI、SWH 注入与目标进程内 Python 运行时。
+面向 Windows 原生程序的 Python 动态插桩框架：启动器 GUI、SWH 运行期注入、Early APC 启动期注入与目标进程内 Python 运行时。
 
 ## 定位
 
@@ -52,7 +52,7 @@ native 构建需要 Windows x64、MSVC 与 CMake 3.20+。执行：
 .\build.bat
 ```
 
-`build.bat` 完成 CMake 构建、PackGo 打包到 `dist\ToyLauncher`，并清理 `build`；打包阶段直接调用 PATH 中的 `python` 与 `packgo`，依赖缺失时报错。
+`build.bat` 完成 CMake 构建、PackGo 打包到 `dist\ToyLauncher`，并清理 `build`；`bin` 与 `payload` 作为 assets 随包分发，打包阶段直接调用 PATH 中的 `python` 与 `packgo`，依赖缺失时报错。
 
 ## 目录
 
@@ -61,7 +61,7 @@ native 构建需要 Windows x64、MSVC 与 CMake 3.20+。执行：
 | `main.py` | GUI 入口 |
 | `app/` | tkwebui 界面与主题 |
 | `host/` | 注入控制器、能力注册表、桥接与协议 |
-| `win/` | Win32/cffi 封装、`winmem` 与 SWH 注入 |
+| `win/` | Win32/cffi 封装、`winmem`、SWH 运行期注入与 Early APC 启动期注入 |
 | `payload/` | 目标进程内运行时、主线程调度、Hook 与功能模块 |
 | `native/` | `python_bootstrap`、`safetyhook_c` 原生源码 |
 | `docs/DEVELOPMENT.md` | 开发 API 文档 |

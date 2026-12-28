@@ -2,6 +2,7 @@
 只负责监听、认证、心跳、重连与消息投递；消息结构与语义由 protocol 定义。"""
 import json
 import os
+import queue
 import threading
 import time
 from multiprocessing import AuthenticationError
@@ -36,6 +37,7 @@ class StateServer:
         self._bridge_file = os.fspath(bridge_file)
         self._conn = None
         self._conn_lock = threading.Lock()
+        self._conn_epoch = 0
         self._send_lock = threading.Lock()
         self._closed = False
         self._authkey = os.urandom(32)
@@ -90,6 +92,7 @@ class StateServer:
                 return
             with self._conn_lock:
                 self._conn = conn
+                self._conn_epoch += 1
             last_rx = last_tx = time.monotonic()
             try:
                 while not self._closed:
@@ -114,6 +117,7 @@ class StateServer:
                 with self._conn_lock:
                     if self._conn is conn:
                         self._conn = None
+                        self._conn_epoch += 1
                 try:
                     conn.close()
                 except OSError:
@@ -125,30 +129,31 @@ class StateServer:
         with self._conn_lock:
             if self._conn is conn:
                 self._conn = None
+                self._conn_epoch += 1
         try:
             conn.close()
         except OSError:
             pass
 
-    def send_state(self, state: dict) -> bool:
+    def connection_state(self):
+        with self._conn_lock:
+            return self._conn is not None, self._conn_epoch
+
+    def _send_message(self, msg) -> bool:
         with self._conn_lock:
             conn = self._conn
         if conn is None:
             return False
-        if not self._send(conn, protocol.state_message(state)):
+        if not self._send(conn, msg):
             self._drop_connection(conn)
             return False
         return True
 
+    def send_state(self, state: dict) -> bool:
+        return self._send_message(protocol.state_message(state))
+
     def send_action(self, action_id: str) -> bool:
-        with self._conn_lock:
-            conn = self._conn
-        if conn is None:
-            return False
-        if not self._send(conn, protocol.action_message(action_id)):
-            self._drop_connection(conn)
-            return False
-        return True
+        return self._send_message(protocol.action_message(action_id))
 
     def close(self):
         self._closed = True
@@ -158,6 +163,8 @@ class StateServer:
             pass
         with self._conn_lock:
             conn, self._conn = self._conn, None
+            if conn is not None:
+                self._conn_epoch += 1
         if conn is not None:
             try:
                 conn.close()
@@ -177,6 +184,11 @@ class StateClient:
         self.on_action = on_action
         self._pid = os.getpid()
         self._send_lock = threading.Lock()
+        self._closed = False
+        self._stop = threading.Event()
+        self._tasks = queue.Queue()
+        self._worker = None
+        self._ready_sent = False
         self._last_state = {}
         host, port, authkey = _read_endpoint()
         try:
@@ -184,13 +196,20 @@ class StateClient:
         except AuthenticationError as exc:
             raise OSError(f"bridge auth failed: {exc}") from exc
 
+    def _send_locked(self, msg):
+        if self._closed or self._conn is None:
+            raise OSError("bridge closed")
+        self._conn.send(msg)
+
     def _send(self, msg):
         with self._send_lock:
-            self._conn.send(msg)
+            self._send_locked(msg)
 
     def close(self):
         with self._send_lock:
+            self._closed = True
             conn, self._conn = self._conn, None
+        self._stop.set()
         if conn is not None:
             try:
                 conn.close()
@@ -198,7 +217,10 @@ class StateClient:
                 pass
 
     def send_result(self, ok: bool, error: str = ""):
-        self._send(protocol.ready_message(ok, error, self._pid))
+        with self._send_lock:
+            self._send_locked(protocol.ready_message(ok, error, self._pid))
+            if ok:
+                self._ready_sent = True
 
     def send_error(self, text: str):
         try:
@@ -207,31 +229,62 @@ class StateClient:
             pass
 
     def start(self):
+        if self._worker is None:
+            self._worker = threading.Thread(target=self._work, daemon=True)
+            self._worker.start()
         threading.Thread(target=self._recv, daemon=True).start()
+
+    def _work(self):
+        while not self._stop.is_set():
+            try:
+                task = self._tasks.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            kind, payload = task
+            try:
+                if kind == "state":
+                    self.on_state(payload)
+                elif kind == "action":
+                    self.on_action(payload)
+            except Exception:
+                pass
 
     def _reconnect(self):
         while True:
             time.sleep(_RECONNECT_INTERVAL)
+            with self._send_lock:
+                if self._closed:
+                    return False
             try:
                 host, port, authkey = _read_endpoint()
                 conn = Client((host, port), family="AF_INET", authkey=authkey)
             except (OSError, AuthenticationError):
                 continue
-            try:
-                conn.send(protocol.attached_message(self._last_state, self._pid))
-            except (OSError, EOFError, ValueError):
-                try:
-                    conn.close()
-                except OSError:
-                    pass
-                continue
             with self._send_lock:
+                if self._closed:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                    return False
+                if self._ready_sent:
+                    try:
+                        conn.send(protocol.attached_message(self._last_state, self._pid))
+                    except (OSError, EOFError, ValueError):
+                        try:
+                            conn.close()
+                        except OSError:
+                            pass
+                        continue
                 self._conn = conn
-            return
+                return True
 
     def _recv(self):
         while True:
-            conn = self._conn
+            with self._send_lock:
+                if self._closed:
+                    return
+                conn = self._conn
             last_rx = last_tx = time.monotonic()
             try:
                 while True:
@@ -244,11 +297,11 @@ class StateClient:
                             state = msg.get("state")
                             if isinstance(state, dict):
                                 self._last_state = state
-                                self.on_state(state)
+                                self._tasks.put(("state", state))
                         elif msg.get("event") == protocol.EVENT_ACTION:
                             action_id = msg.get("id")
                             if isinstance(action_id, str) and action_id and self.on_action is not None:
-                                self.on_action(action_id)
+                                self._tasks.put(("action", action_id))
                     else:
                         now = time.monotonic()
                         if now - last_rx > _HEARTBEAT_TIMEOUT:
@@ -260,8 +313,12 @@ class StateClient:
             except (EOFError, OSError, ValueError):
                 pass
             finally:
+                with self._send_lock:
+                    if self._conn is conn:
+                        self._conn = None
                 try:
                     conn.close()
                 except OSError:
                     pass
-            self._reconnect()
+            if not self._reconnect():
+                return

@@ -1,6 +1,6 @@
 """SWH 运行时注入模块：只做 Win32/cffi ABI 的 SetWinEventHook(INCONTEXT) 注入。
 不感知目标与载荷，boot DLL、完成事件格式均由调用方显式传入；
-对外提供 inject(pid, boot_dll, ready_event_fmt)、find_target_process() 和 list_window_processes()。
+对外提供 inject(pid, boot_dll, ready_event_fmt) 和 find_target_process()。
 """
 import os
 import time
@@ -10,7 +10,6 @@ from .winffi import ffi
 
 k32 = ffi.dlopen("kernel32.dll")
 u32 = ffi.dlopen("user32.dll")
-win32u = ffi.dlopen("win32u.dll")
 
 EVENT_MIN = 0x00000001
 EVENT_MAX = 0x7FFFFFFF
@@ -37,15 +36,6 @@ def _wide(text: str):
     return ffi.new("wchar_t[]", text)
 
 
-def make_unicode_string(path: str):
-    buf = _wide(path)
-    name = ffi.new("UNICODE_STRING *")
-    name.Length = len(path) * 2
-    name.MaximumLength = (len(path) + 1) * 2
-    name.Buffer = ffi.cast("void *", buf)
-    return name, buf
-
-
 def enum_windows(pid: int):
     """目标进程的顶层可见无 owner 窗口（SWH 的 WM_SETTEXT 触发目标）。"""
     hwnds = []
@@ -64,24 +54,26 @@ def enum_windows(pid: int):
 
 
 def trigger_title_event(pid: int):
-    """给目标顶层窗口发 WM_SETTEXT（原样标题）触发 SWH 回调。返回 (窗口数, 是否触发)。"""
+    """给目标顶层窗口发 WM_SETTEXT（原样标题）触发 SWH 回调。返回 (窗口数, 带标题窗口数, 是否触发)。"""
     hwnds = enum_windows(pid)
+    titled = 0
     for hwnd in hwnds:
         title = ffi.new("wchar_t[512]")
         n = u32.GetWindowTextW(ffi.cast("void *", hwnd), title, 512)
         if n == 0:
             continue
+        titled += 1
         result = ffi.new("ULONG_PTR *")
         lparam = int(ffi.cast("uintptr_t", title))
         ok = u32.SendMessageTimeoutW(
             ffi.cast("void *", hwnd), WM_SETTEXT, 0, lparam,
-            SMTO_ABORTIFHUNG, 1000, result)
+            SMTO_ABORTIFHUNG, 500, result)
         if ok:
-            return len(hwnds), True
-    return len(hwnds), False
+            return len(hwnds), titled, True
+    return len(hwnds), titled, False
 
 
-def swh_inject(pid: int, boot_dll, ready_event_fmt: str, timeout: float = 3.0,
+def swh_inject(pid: int, boot_dll, ready_event_fmt: str, timeout: float = 15.0,
                ready_timeout_ms: int = 15000):
     """唯一一次 SWH：映射 boot payload 并触发，等完成事件确认 payload 执行结束。"""
     boot_path = Path(boot_dll)
@@ -102,31 +94,31 @@ def swh_inject(pid: int, boot_dll, ready_event_fmt: str, timeout: float = 3.0,
         if not hook_proc:
             raise RuntimeError("payload export WinEventProc not found")
 
-        name, path_buf = make_unicode_string(str(boot_path))
-        hook = win32u.NtUserSetWinEventHook(
-            EVENT_MIN, EVENT_MAX, hmod, ffi.cast("void *", name), hook_proc, pid, 0,
-            WINEVENT_INCONTEXT)
+        hook = u32.SetWinEventHook(
+            EVENT_MIN, EVENT_MAX, hmod, hook_proc, pid, 0, WINEVENT_INCONTEXT)
         if not hook:
-            raise OSError(f"NtUserSetWinEventHook(boot) failed: {k32.GetLastError()}")
+            raise OSError(f"SetWinEventHook(boot) failed: {k32.GetLastError()}")
         try:
             triggered = False
-            windows = 0
-            deadline = time.time() + timeout
-            while time.time() < deadline:
-                windows, triggered = trigger_title_event(pid)
+            windows = titled = 0
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                windows, titled, triggered = trigger_title_event(pid)
                 if triggered:
                     break
                 time.sleep(0.05)
 
             if not triggered:
                 if windows == 0:
+                    raise RuntimeError("目标进程没有顶层可见窗口")
+                if titled == 0:
                     raise RuntimeError("目标进程没有带标题的顶层可见窗口")
-                raise TimeoutError("触发失败：未找到可发送 WM_SETTEXT 的窗口")
+                raise TimeoutError(f"目标窗口响应 WM_SETTEXT 超时（等待 {timeout:g} 秒）")
 
             if k32.WaitForSingleObject(ready, ready_timeout_ms) != WAIT_OBJECT_0:
                 raise TimeoutError(f"等待注入完成事件超时: {ready_name}")
         finally:
-            win32u.NtUserUnhookWinEvent(hook)
+            u32.UnhookWinEvent(hook)
     finally:
         k32.CloseHandle(ready)
 
@@ -192,39 +184,3 @@ def find_target_process(exe_name: str, window_title: str):
     cb = ffi.callback("BOOL(void *, long long)", enum_cb)
     u32.EnumWindows(cb, 0)
     return target
-
-
-def list_window_processes():
-    """枚举带标题的顶层可见窗口，按 pid 合并，返回 [(pid, exe, title), ...]。"""
-    found = {}
-
-    def enum_cb(hwnd, lparam):
-        if not u32.IsWindowVisible(hwnd):
-            return True
-        title = ffi.new("wchar_t[512]")
-        n = u32.GetWindowTextW(hwnd, title, 512)
-        if n == 0:
-            return True
-        pid = ffi.new("DWORD *")
-        u32.GetWindowThreadProcessId(hwnd, pid)
-        if pid[0] and pid[0] not in found:
-            found[pid[0]] = ffi.unpack(title, n)
-        return True
-
-    cb = ffi.callback("BOOL(void *, long long)", enum_cb)
-    u32.EnumWindows(cb, 0)
-
-    rows = []
-    for pid, title in found.items():
-        exe = ""
-        h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if h:
-            try:
-                image = _process_image_name(h)
-                if image:
-                    exe = os.path.basename(image)
-            finally:
-                k32.CloseHandle(h)
-        rows.append((pid, exe, title))
-    rows.sort(key=lambda r: (r[1].lower(), r[0]))
-    return rows

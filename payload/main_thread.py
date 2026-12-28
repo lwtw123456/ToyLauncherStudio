@@ -1,31 +1,25 @@
 """目标进程主线程任务调度：把任务投递到目标窗口消息循环执行并同步等待结果。
 
-对应参考实现的主线程调度语义：窗口枚举与 WndProc 子类化、后台窗口监听线程、
+对应参考实现的主线程调度语义：窗口枚举与 WndProc 子类化、按需窗口发现、
 单槽位任务状态、序号丢弃过期消息、调用线程与窗口线程相同时直接执行。
 """
 from __future__ import annotations
 
+import asyncio
 import itertools
 import threading
 
+from payload import scheduler
 from win.winffi import ffi
 
 __all__ = ["MainThreadError", "DEFAULT_TIMEOUT_MS", "start", "ready", "run"]
 
-WM_APP = 0x8000
-WM_NCDESTROY = 0x0002
-REFRESH_MESSAGE = WM_APP + 0x51
+WM_NCDESTROY = 0x0082
 GA_ROOT = 2
 GW_OWNER = 4
 GWL_EXSTYLE = -20
 GWLP_WNDPROC = -4
 WS_EX_TOOLWINDOW = 0x80
-OBJID_WINDOW = 0
-CHILDID_SELF = 0
-EVENT_OBJECT_CREATE = 0x8000
-EVENT_OBJECT_HIDE = 0x8003
-WINEVENT_OUTOFCONTEXT = 0x0000
-PM_NOREMOVE = 0x0000
 DEFAULT_TIMEOUT_MS = 2000
 
 _k32 = ffi.dlopen("kernel32.dll")
@@ -45,10 +39,7 @@ _run_message = 0
 _slot = None
 _sequence_counter = itertools.count(1)
 _target_hwnd = 0
-_watcher_thread_id = 0
-_win_event_hook = None
 _wndproc_cb = None
-_event_cb = None
 _wndproc_addr = 0
 
 
@@ -68,11 +59,11 @@ def _old_proc(hwnd) -> int:
     return _ptr_int(_u32.GetPropW(hwnd, _old_proc_prop))
 
 
-def _complete_pending(error):
+def _complete_pending(error, hwnd_key):
     done = None
     with _state_lock:
         slot = _slot
-        if slot is not None and slot["phase"] == "queued":
+        if slot is not None and slot["phase"] == "queued" and slot["hwnd"] == hwnd_key:
             slot["phase"] = "done"
             slot["task"] = None
             slot["value"] = None
@@ -118,7 +109,7 @@ def _wndproc(hwnd, message: int, wparam: int, lparam: int):
             global _target_hwnd
             if _target_hwnd == key:
                 _target_hwnd = 0
-        _complete_pending(MainThreadError("unavailable", "目标窗口已销毁"))
+        _complete_pending(MainThreadError("unavailable", "目标窗口已销毁"), key)
         _u32.RemovePropW(hwnd, _hooked_prop)
         _u32.RemovePropW(hwnd, _old_proc_prop)
         if old:
@@ -139,16 +130,6 @@ def _wndproc_entry(hwnd, message, wparam, lparam):
         if old:
             return _u32.CallWindowProcW(ffi.cast("void *", old), hwnd, message, wparam, lparam)
         return _u32.DefWindowProcW(hwnd, message, wparam, lparam)
-
-
-def _win_event_entry(hook, event, hwnd, id_object, id_child, id_thread, event_time):
-    try:
-        if not hwnd or id_object != OBJID_WINDOW or id_child != CHILDID_SELF:
-            return
-        if _ptr_int(_u32.GetAncestor(hwnd, GA_ROOT)) == _ptr_int(hwnd):
-            _u32.PostThreadMessageW(_watcher_thread_id, REFRESH_MESSAGE, 0, 0)
-    except Exception:
-        pass
 
 
 def _hook_window(hwnd_key: int) -> bool:
@@ -236,36 +217,17 @@ def _refresh_windows():
             _target_hwnd = best
 
 
-def _watch_thread():
-    global _watcher_thread_id, _win_event_hook
-    _watcher_thread_id = int(_k32.GetCurrentThreadId())
-    msg = ffi.new("MSG *")
-    _u32.PeekMessageW(msg, ffi.NULL, REFRESH_MESSAGE, REFRESH_MESSAGE, PM_NOREMOVE)
-    hook = _u32.SetWinEventHook(
-        EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, ffi.NULL,
-        ffi.cast("void *", _event_cb), _current_pid, 0, WINEVENT_OUTOFCONTEXT)
-    if hook:
-        _win_event_hook = hook
-    _refresh_windows()
-
+async def _scan_until_window():
     while True:
-        ret = _u32.GetMessageW(msg, ffi.NULL, 0, 0)
-        if ret <= 0:
-            break
-        if not msg.hwnd:
-            if msg.message == REFRESH_MESSAGE:
-                _refresh_windows()
-            continue
-        _u32.TranslateMessage(msg)
-        _u32.DispatchMessageW(msg)
-
-    if _win_event_hook:
-        _u32.UnhookWinEvent(_win_event_hook)
-        _win_event_hook = None
+        _refresh_windows()
+        with _state_lock:
+            if _target_hwnd:
+                return
+        await asyncio.sleep(0.05)
 
 
 def start() -> bool:
-    global _started, _run_message, _wndproc_cb, _event_cb, _wndproc_addr
+    global _started, _run_message, _wndproc_cb, _wndproc_addr
     with _start_lock:
         if _started:
             return True
@@ -275,22 +237,30 @@ def start() -> bool:
         _wndproc_cb = ffi.callback(
             "long long(void *, unsigned int, unsigned long long, long long)",
             _wndproc_entry)
-        _event_cb = ffi.callback(
-            "void(void *, unsigned int, void *, int, int, unsigned int, unsigned int)",
-            _win_event_entry)
         _wndproc_addr = int(ffi.cast("uintptr_t", _wndproc_cb))
         _run_message = int(message)
         _started = True
         try:
-            threading.Thread(target=_watch_thread, name="ToyLauncherMainThread", daemon=True).start()
+            _refresh_windows()
         except Exception:
             _started = False
             _run_message = 0
             raise
+        with _state_lock:
+            found = bool(_target_hwnd)
+        if not found:
+            scheduler.submit(_scan_until_window())
         return True
 
 
 def ready() -> bool:
+    if not _started or not _run_message:
+        return False
+    with _state_lock:
+        hwnd_key = _target_hwnd
+    if hwnd_key and _u32.IsWindow(ffi.cast("void *", hwnd_key)):
+        return True
+    _refresh_windows()
     with _state_lock:
         return bool(_target_hwnd)
 
@@ -332,6 +302,7 @@ def run(task, timeout_ms: int = DEFAULT_TIMEOUT_MS):
         _slot = {
             "phase": "queued",
             "sequence": sequence,
+            "hwnd": hwnd_key,
             "task": task,
             "done": done,
             "value": None,

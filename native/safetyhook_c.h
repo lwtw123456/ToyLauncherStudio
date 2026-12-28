@@ -64,12 +64,9 @@ SH_API uint32_t sh_abi_version(void);
 SH_API int   sh_inline_create(void* target, void* detour, uint32_t flags, sh_inline_handle* out, sh_error* err);
 /* 返回 trampoline 地址：按目标函数原签名调用即为“调原函数”。 */
 SH_API void* sh_inline_original(sh_inline_handle h);
-SH_API void* sh_inline_target(sh_inline_handle h);
-SH_API void* sh_inline_detour(sh_inline_handle h);
 SH_API int   sh_inline_enable(sh_inline_handle h, sh_error* err);
 SH_API int   sh_inline_disable(sh_inline_handle h, sh_error* err);
 SH_API int   sh_inline_enabled(sh_inline_handle h);
-SH_API void  sh_inline_destroy(sh_inline_handle h);
 
 /* ---- mid hook ---- */
 
@@ -106,7 +103,6 @@ SH_API int  sh_mid_create(void* target, sh_mid_fn fn, uint32_t flags, sh_mid_han
 SH_API int  sh_mid_enable(sh_mid_handle h, sh_error* err);
 SH_API int  sh_mid_disable(sh_mid_handle h, sh_error* err);
 SH_API int  sh_mid_enabled(sh_mid_handle h);
-SH_API void sh_mid_destroy(sh_mid_handle h);
 
 #ifdef __cplusplus
 }

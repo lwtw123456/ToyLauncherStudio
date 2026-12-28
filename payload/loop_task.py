@@ -9,68 +9,12 @@ import math
 import threading
 
 from payload import main_thread as main_thread_scheduler
+from payload import scheduler
 
 __all__ = ["LoopTask", "DEFAULT_INTERVAL_MS"]
 
 DEFAULT_INTERVAL_MS = 50
-_main_thread_lock = threading.Lock()
-
-
-class _Scheduler:
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._ready = threading.Event()
-        self._loop = None
-        self._thread = None
-        self._error = None
-        self.main_thread_async_lock = None
-
-    def _run(self):
-        loop = None
-        try:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            self._loop = loop
-        except BaseException as exc:
-            self._error = exc
-            self._ready.set()
-            if loop is not None:
-                loop.close()
-            return
-        self._ready.set()
-        try:
-            loop.run_forever()
-        finally:
-            loop.close()
-
-    def _ensure_loop(self):
-        with self._lock:
-            thread = self._thread
-            if thread is None:
-                self._ready.clear()
-                self._error = None
-                thread = threading.Thread(
-                    target=self._run, name="ToyLauncherLoopScheduler", daemon=True)
-                self._thread = thread
-                try:
-                    thread.start()
-                except Exception:
-                    self._thread = None
-                    self._ready.clear()
-                    raise
-        self._ready.wait()
-        if self._loop is None:
-            with self._lock:
-                self._thread = None
-                self._ready.clear()
-            raise RuntimeError("循环任务调度器启动失败") from self._error
-        return self._loop
-
-    def call_soon(self, callback, *args):
-        self._ensure_loop().call_soon_threadsafe(callback, *args)
-
-
-_scheduler = _Scheduler()
+_main_thread_async_lock = None
 
 
 class LoopTask:
@@ -113,7 +57,7 @@ class LoopTask:
             self._generation += 1
             token = self._generation
         try:
-            _scheduler.call_soon(self._start_on_loop, token)
+            scheduler.call_soon(self._start_on_loop, token)
         except Exception:
             with self._lock:
                 if self._generation == token:
@@ -128,7 +72,7 @@ class LoopTask:
             self._enabled = False
             token = self._generation
             self._generation += 1
-        _scheduler.call_soon(self._stop_on_loop, token)
+        scheduler.call_soon(self._stop_on_loop, token)
         return self
 
     def close(self):
@@ -176,20 +120,18 @@ class LoopTask:
     def _dispatch_main_thread(self, token):
         if not self._is_active(token):
             return
-        with _main_thread_lock:
-            if not self._is_active(token):
-                return
-            main_thread_scheduler.run(self._task)
+        main_thread_scheduler.run(self._task)
 
     async def _invoke(self, token):
+        global _main_thread_async_lock
         try:
             if self._main_thread:
                 if not self._is_active(token):
                     return
-                lock = _scheduler.main_thread_async_lock
+                lock = _main_thread_async_lock
                 if lock is None:
                     lock = asyncio.Lock()
-                    _scheduler.main_thread_async_lock = lock
+                    _main_thread_async_lock = lock
                 async with lock:
                     if not self._is_active(token):
                         return
@@ -199,7 +141,7 @@ class LoopTask:
                     return
                 self._task()
         except main_thread_scheduler.MainThreadError as exc:
-            if exc.code != "unavailable":
+            if exc.code not in ("unavailable", "timeout"):
                 self._report_error(exc)
         except Exception as exc:
             self._report_error(exc)

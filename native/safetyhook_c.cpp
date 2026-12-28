@@ -70,14 +70,6 @@ void* sh_inline_original(sh_inline_handle h) {
     return (h && h->hook) ? reinterpret_cast<void*>(h->hook.trampoline().address()) : nullptr;
 }
 
-void* sh_inline_target(sh_inline_handle h) {
-    return h ? static_cast<void*>(h->hook.target()) : nullptr;
-}
-
-void* sh_inline_detour(sh_inline_handle h) {
-    return h ? static_cast<void*>(h->hook.destination()) : nullptr;
-}
-
 int sh_inline_enable(sh_inline_handle h, sh_error* err) {
     if (!h) return fail(err, SH_ERR_INVALID_ARG);
     try {
@@ -104,10 +96,6 @@ int sh_inline_disable(sh_inline_handle h, sh_error* err) {
 
 int sh_inline_enabled(sh_inline_handle h) {
     return h ? (h->hook.enabled() ? 1 : 0) : 0;
-}
-
-void sh_inline_destroy(sh_inline_handle h) {
-    delete h;
 }
 
 int sh_mid_create(void* target, sh_mid_fn fn, uint32_t flags, sh_mid_handle* out, sh_error* err) {
@@ -151,10 +139,6 @@ int sh_mid_disable(sh_mid_handle h, sh_error* err) {
 
 int sh_mid_enabled(sh_mid_handle h) {
     return h ? (h->hook.enabled() ? 1 : 0) : 0;
-}
-
-void sh_mid_destroy(sh_mid_handle h) {
-    delete h;
 }
 
 }

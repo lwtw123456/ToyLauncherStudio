@@ -1,19 +1,16 @@
 """能力注册表：功能元数据、默认状态、类型归一化与功能模块加载。"""
 from __future__ import annotations
 
-import importlib
+import hashlib
+import importlib.util
 import math
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    import payload.features
-    import payload.runtime
-    import payload.safetyhook_c
+from .hotkeys import parse_hotkey
 
 KIND_FEATURE = "feature"
 KIND_VALUE = "value"
@@ -25,6 +22,19 @@ VALUE_TYPES = ("int", "float", "string", "select")
 class TargetSpec:
     exe_name: str
     window_title: str
+    exe_path: str = ""
+    exe_path_resolver: Callable[[], str] | None = None
+    setup_ready: Callable[[object], bool] | None = None
+
+    def resolve_exe_path(self) -> str:
+        if self.exe_path_resolver is not None:
+            resolved = self.exe_path_resolver()
+            if not isinstance(resolved, str):
+                raise ValueError("resolve_exe_path() 必须返回字符串")
+            resolved = resolved.strip()
+            if resolved:
+                return resolved
+        return self.exe_path
 
 
 @dataclass
@@ -224,19 +234,56 @@ class CapabilityRegistry:
         return "、".join(labels) if labels else "均未开启"
 
 
-def _load_module(path):
-    return importlib.import_module(f"payload.features.{path.stem}")
+def _package_for(directory):
+    name = "_toy_features_" + hashlib.sha1(directory.encode("utf-8")).hexdigest()[:12]
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_loader(name, loader=None, is_package=True)
+        package = importlib.util.module_from_spec(spec)
+        package.__path__ = [directory]
+        sys.modules[name] = package
+    return name
 
 
-def _load_target():
-    module = importlib.import_module("payload.features._target")
+def _load_module(path, package_name):
+    name = f"{package_name}.{path.stem}"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"无法加载功能模块: {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+def _load_target(directory, package_name):
+    path = Path(directory) / "_target.py"
+    if not path.is_file():
+        raise FileNotFoundError(f"缺少目标声明: {path}")
+    module = _load_module(path, package_name)
     exe_name = getattr(module, "EXE_NAME", None)
     window_title = getattr(module, "WINDOW_TITLE", None)
+    exe_path = getattr(module, "EXE_PATH", "")
+    resolver = getattr(module, "resolve_exe_path", None)
+    setup_ready = getattr(module, "setup_ready", None)
     if not isinstance(exe_name, str) or not exe_name.strip():
         raise ValueError("目标声明缺少 EXE_NAME")
     if not isinstance(window_title, str) or not window_title.strip():
         raise ValueError("目标声明缺少 WINDOW_TITLE")
-    return TargetSpec(exe_name.strip(), window_title.strip())
+    if not isinstance(exe_path, str):
+        raise ValueError("目标声明中的 EXE_PATH 必须是字符串")
+    if resolver is not None and not callable(resolver):
+        raise ValueError("目标声明中的 resolve_exe_path 必须是可调用函数")
+    if setup_ready is not None and not callable(setup_ready):
+        raise ValueError("目标声明中的 setup_ready 必须是可调用函数")
+    exe_path = exe_path.strip()
+    if resolver is None and not exe_path:
+        raise ValueError("目标声明缺少 EXE_PATH 或 resolve_exe_path")
+    return TargetSpec(
+        exe_name.strip(), window_title.strip(), exe_path, resolver, setup_ready)
 
 
 def load_features(directory):
@@ -246,14 +293,15 @@ def load_features(directory):
     core_dir = os.path.dirname(os.path.dirname(directory))
     if core_dir not in sys.path:
         sys.path.insert(0, core_dir)
-    target = _load_target()
+    package_name = _package_for(directory)
+    target = _load_target(directory, package_name)
     entries = []
     load_errors = []
     for path in sorted(Path(directory).glob("*.py")):
         if path.name.startswith("_"):
             continue
         try:
-            module = _load_module(path)
+            module = _load_module(path, package_name)
             order = getattr(module, "ORDER", 100)
         except Exception as exc:
             load_errors.append((path.name, exc))
@@ -262,8 +310,10 @@ def load_features(directory):
     entries.sort(key=lambda item: (item[0], item[1]))
     registry = CapabilityRegistry(target=target)
     registry.load_errors = load_errors
+    seen_hotkeys = {}
     for _order, name, module in entries:
         temp = CapabilityRegistry()
+        hotkey_keys = {}
         try:
             register = getattr(module, "register", None)
             if not callable(register):
@@ -273,10 +323,21 @@ def load_features(directory):
             for cap in temp._items:
                 if cap.id in existing:
                     raise ValueError(f"重复的能力 id: {cap.id}")
+                if cap.hotkey:
+                    hotkey = parse_hotkey(cap.hotkey)
+                    key = (hotkey.key, hotkey.modifiers)
+                    if key in seen_hotkeys:
+                        raise ValueError(
+                            f"热键冲突: {cap.hotkey} ({seen_hotkeys[key]} / {cap.id})")
+                    if key in hotkey_keys:
+                        raise ValueError(
+                            f"热键冲突: {cap.hotkey} ({hotkey_keys[key]} / {cap.id})")
+                    hotkey_keys[key] = cap.id
         except Exception as exc:
             load_errors.append((name, exc))
             continue
         for cap in temp._items:
             registry._add(cap)
+        seen_hotkeys.update(hotkey_keys)
         registry.modules.append((name, module))
     return registry

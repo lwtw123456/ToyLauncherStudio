@@ -7,7 +7,6 @@ ACCENT = "#087DFF"
 ACCENT_HOVER = "#066BDB"
 SUCCESS = "#159576"
 DANGER = "#D54B58"
-WARNING = "#B77717"
 INFO = "#197FA8"
 NEUTRAL = "#657080"
 BORDER = "#E6E8EE"
@@ -22,7 +21,6 @@ def apply(root):
         accent_hover=ACCENT_HOVER,
         auto_hide_scrollbars=True,
     )
-    return ui.PALETTE.copy()
 
 
 def family(root):

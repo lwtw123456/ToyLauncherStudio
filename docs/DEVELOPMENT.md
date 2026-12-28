@@ -7,10 +7,19 @@
 ```python
 EXE_NAME = "YuanShen.exe"
 WINDOW_TITLE = "原神"
+
+def resolve_exe_path() -> str:
+    ...
+
+def setup_ready(ctx: RuntimeContext) -> bool:
+    ...
 ```
 
 - 切换游戏只需修改 `payload/features` 中的目标声明与功能模块。
-- `EXE_NAME` 同时作为目标模块名；两项都必需且不能为空。
+- `EXE_NAME` 同时作为目标模块名；`EXE_PATH` 是静态启动路径，也可定义 `resolve_exe_path()` 动态获取启动路径。
+- 路径来源至少定义 `EXE_PATH` 或 `resolve_exe_path()` 之一；同时定义时优先调用 `resolve_exe_path()`，返回空字符串时回退 `EXE_PATH`。
+- `resolve_exe_path()` 在需要启动目标进程时调用，可返回空字符串表示无法解析；抛出异常会作为启动失败原因上报。
+- `setup_ready(ctx)` 是可选的目标级默认就绪条件，供所有未单独定义 `setup_ready` 的功能模块共用；不定义表示目标初始化后功能可立即 setup。
 
 ## 功能模块
 
@@ -20,15 +29,19 @@ WINDOW_TITLE = "原神"
 ORDER: int = 100
 
 def register(registry: CapabilityRegistry) -> None: ...
+def setup_ready(ctx: RuntimeContext) -> bool: ...
 def setup(ctx: RuntimeContext) -> None: ...
 def summary(state: dict) -> str | None: ...
 def validate(state: dict) -> str | None: ...
 ```
 
-- `register` 必需；`setup`、`summary`、`validate` 可选。
+- `register` 必需；`setup_ready`、`setup`、`summary`、`validate` 可选。
 - 文件名不以下划线开头；模块按 `(ORDER, 文件名)` 升序加载。
+- `setup_ready(ctx)` 是可选的就绪条件：未定义时继承目标声明的 `setup_ready`，两者都未定义则立即满足；模块定义同名函数可覆盖目标默认条件，需要跳过等待时可返回 `True`。子集共用时可把条件放在 `_` 开头的公共模块中导入。
+- `setup_ready` 返回假值时暂不执行 `setup`，运行时约每 50ms 重新检查，条件满足后只执行一次 `setup`；条件检查应轻量且不要抛异常，异常按该功能初始化失败上报 `setup_ready:<模块名>`。
+- 条件满足或未定义条件时，在初始阶段执行 `setup`；等待条件的模块不会阻塞其他功能初始化和运行时就绪。
 - `summary(state)` 返回非空文本时拼入状态摘要；`validate(state)` 返回非空字符串时拒绝该状态。
-- 所有模块的 `setup(ctx)` 完成后，再统一激活 setup 期间延迟的 Hook/订阅开关。
+- 每个模块的 `setup(ctx)` 完成后，再激活该模块 setup 期间延迟的 Hook/订阅开关；初始阶段完成的模块统一激活，延后执行的模块在自身 setup 完成后激活。
 - 单个模块加载或初始化失败时上报完整 traceback，并回滚该模块创建的 Hook、订阅、循环任务、状态监听器与动作；其他模块继续初始化。
 
 ## 注册能力
@@ -80,7 +93,7 @@ registry.add_action(
 ## RuntimeContext
 
 ```python
-ctx.target                 # TargetSpec: exe_name, window_title
+ctx.target                 # TargetSpec: exe_name, window_title, setup_ready
 ctx.module                 # 目标模块名 target.exe_name
 ctx.state                  # dict: 当前完整状态
 ```
@@ -103,7 +116,7 @@ ctx.report_error(where, exc) -> None
 | `register_action(action_id, handler)` | 注册动作处理器 `handler(ctx)`，响应 `add_action` 注册的动作 |
 | `report_error(where, exc)` | 将完整 traceback 经桥接回传到 GUI |
 
-`ctx.state` 在每次状态同步时整体替换。Hook 回调运行在游戏线程；状态监听器运行在桥接接收线程；在 Hook 回调内读取 `ctx.state`，不要原地修改。
+`ctx.state` 在每次状态同步时整体替换。Hook 回调运行在游戏线程；状态监听器与动作处理器运行在桥接业务线程（串行执行，不阻塞桥接心跳）；在 Hook 回调内读取 `ctx.state`，不要原地修改。
 
 ### Hook 装饰器
 
@@ -129,7 +142,7 @@ hook.enabled()
 hook.remove()
 ```
 
-- `setup` 阶段调用 `enable()`、`disable()`、`remove()` 会延迟到所有模块 `setup` 完成后生效；`start_disabled=True` 表示默认不启用。
+- `setup` 阶段调用 `enable()`、`disable()`、`remove()` 会延迟到本模块 `setup` 完成后生效；`start_disabled=True` 表示默认不启用。
 - 同地址只能由一个独立 Hook 独占，或由同类共享 Hub 复用；独立 Hook 重复占址、inline/mid 混用、独立与共享 Hook 冲突都会抛出 `HookConflictError`。同地址跨功能复用必须使用共享 Hook。
 - `inline_hook` 回调抛出异常时上报 `inline:<函数名>`；如果本次回调已经成功调用过 `.original(...)`，直接返回该结果，不重复调用原函数；否则调用 `.original(*args)` 兜底，兜底也失败时上报 `inline_fallback:<函数名>`，并返回按 `signature` 推导的安全零值。
 - `mid_hook` 回调抛出异常时上报 `mid:<函数名>`；mid hook 没有原函数调用与兜底重试，每次命中只执行一次回调。
@@ -188,6 +201,7 @@ sub.is_active
 
 - 同一地址可被多个功能共享；首个订阅者激活时创建并启用物理 Hook，最后一个活跃订阅者通过 `disable()`/`close()` 停用时停用物理 Hook。
 - 同一 Hub 的全部订阅者 `close()` 后释放地址占用；仅 `disable()` 未 `close()` 时保留占用。`hub.close()` 关闭全部订阅者并释放占用。
+- `sub.close()` 永久移除订阅，关闭后再次 `enable()` 会抛出 `RuntimeError`；`disable()` 仅停用，可再次启用。
 - 订阅异常被隔离，不向目标线程传播；连续 3 次异常后该订阅者自动停用。
 - 同地址混用 inline 与 mid 共享 Hook 抛出 `HookConflictError`；同地址 inline 签名不一致抛出 `SharedHookError`。
 
@@ -235,9 +249,9 @@ task.enabled        # 属性
 task.close()
 ```
 
-- `start_disabled=True` 表示创建后默认不启用；`setup` 阶段的 `enable()`/`disable()` 延迟到所有模块 `setup` 完成后生效，`close()` 会取消尚未生效的启用并永久关闭任务。
+- `start_disabled=True` 表示创建后默认不启用；`setup` 阶段的 `enable()`/`disable()` 延迟到本模块 `setup` 完成后生效，`close()` 会取消尚未生效的启用并永久关闭任务。
 - 支持直接传给 `ctx.bind_toggle(key, task)`，状态变化时自动启停。
-- 回调异常或主线程投递失败上报到 `loop:<callback 函数名>`，循环继续执行。
+- 回调异常或主线程投递失败上报到 `loop:<callback 函数名>`；窗口不可用或单次投递超时会跳过当次执行，循环继续。
 - 回调内读取 `ctx.state`，不要原地修改。
 - `close()` 后循环永久停止，不能再次启用。
 
@@ -285,7 +299,7 @@ patch(address, replacement, *, enable=True) -> _Patch
 | `patch(address, replacement, *, enable=True)` | 创建可启停、可还原的补丁对象 |
 
 - `sig` 支持空格分隔或连续 hex 字符串、bytes，以及 `Pattern`；字符串支持 `?`/`??` 与 `4?` 半字节通配。
-- `module` 支持模块名或模块基址；`None` 扫描全部可读区域。
+- `module` 支持模块名、模块基址（整数）或 `HMODULE`；`None` 扫描全部可读区域。
 - `replacement` 支持 bytes-like 或空格分隔的 hex 字符串。
 
 `Pattern` 链式步骤（任一环节读取失败或返回 `0`/`None`，跳过当前匹配继续找下一个）：
